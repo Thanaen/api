@@ -20,7 +20,7 @@ Open http://localhost:3000/ to see the result.
 
 The executable only runs on the platform that built it.
 
-Vercel builds the `Dockerfile` and runs the image as a [container Function](https://vercel.com/docs/functions/runtimes/container). The build stage also applies pending database migrations when `DATABASE_URL` is set, because `buildCommand` doesn't apply to a Dockerfile. To run the same image locally:
+Vercel builds the `Dockerfile` and runs the image as a [container Function](https://vercel.com/docs/functions/runtimes/container). To run the same image locally:
 
 ```bash
 docker build --tag api .
