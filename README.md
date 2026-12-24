@@ -49,6 +49,15 @@ The API uses a two-tier caching strategy to minimize upstream scraping:
 | `POSTHOG_API_KEY`           | No       | Enables PostHog server-side telemetry and error tracking.                                                                                    |
 | `POSTHOG_HOST`              | No       | Override the PostHog host when using a region-specific or self-hosted instance.                                                              |
 
+On Vercel, the Neon integration sets `DATABASE_URL` and its variants (`PG*`, `POSTGRES_*`, `NEON_PROJECT_ID`) for
+Production and Preview only. They are stored as secrets, so nobody can read them back from the dashboard or the CLI,
+and `vercel env pull` doesn't return them. For local work, use neon-local as described below. To change these settings,
+open _Storage → thanaen-api-db → Projects → ⋮ → Update Project Connection_: Vercel doesn't allow the **Sensitive**
+option on a connection that includes Development.
+
+`POSTHOG_API_KEY` is the PostHog project token, which is
+[safe to expose](https://posthog.com/docs/api/leaked-api-keys).
+
 ### Local Database Setup
 
 1. Add to `.env.local`:
