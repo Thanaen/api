@@ -25,23 +25,23 @@
   },
   "dependencies": {
     "@elysia/openapi": "2.0.0-rc.2",
-    "@modelcontextprotocol/server": "^2.0.0",
-    "@neondatabase/serverless": "^1.0.2",
-    "drizzle-orm": "^0.45.2",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@neondatabase/serverless": "^1.2.2",
+    "drizzle-orm": "^0.45.4",
     "elysia": "2.0.0-rc.11",
     "node-html-parser": "^7.1.0",
-    "posthog-node": "^5.29.2",
+    "posthog-node": "^5.74.0",
     "typebox": "^1.4.12",
-    "zod": "^4.2.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.0.0",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@types/bun": "^1.5.0",
-    "drizzle-kit": "^0.31.10",
-    "lefthook": "^2.1.4",
-    "oxfmt": "^0.42.0",
-    "oxlint": "^1.57.0",
-    "oxlint-tsgolint": "^0.18.1"
+    "drizzle-kit": "^0.31.11",
+    "lefthook": "^2.3.3",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "oxlint-tsgolint": "^0.25.0"
   },
   "packageManager": "bun@1.5.0"
 }
