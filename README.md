@@ -89,24 +89,21 @@ After changing `src/db/schema.ts`, run `db:generate` and commit the resulting mi
 
 ### CI database testing
 
-CI's `test-db` job connects **directly** to a single long-lived Neon branch
-named `ci-tests` (reused across every run) via its pooled connection string.
-The schema is dropped and re-migrated at the start of each run. This keeps
-the project's Neon branch count constant regardless of PR volume and avoids
-spawning a `neon_local` container.
+CI's `test-db` job starts an empty Postgres container for each run, applies the
+migrations in `drizzle/`, then runs `bun run test:db`. It needs no secret and
+never connects to Neon. The app's driver sends queries over HTTP, so the job
+puts Neon's proxy in front of Postgres, using the
+[local-neon-http-proxy](https://github.com/TimoWilhelm/local-neon-http-proxy)
+image.
 
-Required GitHub Actions secrets:
+GitHub Actions secrets used by the other jobs:
 
-| Secret              | Purpose                                                                                  |
-| ------------------- | ---------------------------------------------------------------------------------------- |
-| `CI_DATABASE_URL`   | Pooled connection string for the `ci-tests` Neon branch (copy from Neon dashboard).      |
-| `NEON_API_KEY`      | Neon API key — used by the cleanup workflow.                                             |
-| `NEON_PROJECT_ID`   | Neon project ID — used by the cleanup workflow.                                          |
-| `NEON_CI_BRANCH_ID` | ID of the `ci-tests` branch — used by the cleanup workflow to preserve it during purges. |
-| `DATABASE_URL`      | Production connection string — used only by the `migrate` job on pushes to master.       |
-
-The `test-db` job uses a `concurrency: neon-ci-tests-branch` group so only
-one run mutates the shared branch at a time.
+| Secret              | Purpose                                                                            |
+| ------------------- | ---------------------------------------------------------------------------------- |
+| `DATABASE_URL`      | Production connection string — used only by the `migrate` job on pushes to master. |
+| `NEON_API_KEY`      | Neon API key — used by the cleanup workflow.                                       |
+| `NEON_PROJECT_ID`   | Neon project ID — used by the cleanup workflow.                                    |
+| `NEON_CI_BRANCH_ID` | ID of the former `ci-tests` branch, which the cleanup workflow still preserves.    |
 
 ### Neon branch hygiene
 
