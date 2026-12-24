@@ -27,3 +27,9 @@ updates:
       github-actions:
         patterns:
           - "*"
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: monthly
+      time: "08:00"
+      timezone: "Europe/Paris"

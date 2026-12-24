@@ -11,6 +11,25 @@ bun run dev
 
 Open http://localhost:3000/ to see the result.
 
+## Build and deployment
+
+`bun run build` compiles the server to a native executable, `dist/server`, in two ahead-of-time steps (see `build.ts`):
+
+1. Elysia's AOT plugin generates the route handlers and validators.
+2. Bun's AOT compiler turns the app, its dependencies and the runtime into one executable without a JIT.
+
+The executable only runs on the platform that built it.
+
+Vercel builds the `Dockerfile` and runs the image as a [container Function](https://vercel.com/docs/functions/runtimes/container). To run the same image locally:
+
+```bash
+docker build --tag api .
+docker run --rm --publish 8080:80 api
+API_URL=http://localhost:8080 bun test test/app.test.ts
+```
+
+The Bun version is set in both `Dockerfile` and `packageManager` in `package.json`. Change them together: CI checks that they match.
+
 ## Database
 
 ### Architecture
@@ -29,7 +48,6 @@ The API uses a two-tier caching strategy to minimize upstream scraping:
 | `NEON_LOCAL_FETCH_ENDPOINT` | No       | Set to `http://localhost:5432/sql` when using neon-local for local dev.                                                                      |
 | `POSTHOG_API_KEY`           | No       | Enables PostHog server-side telemetry and error tracking.                                                                                    |
 | `POSTHOG_HOST`              | No       | Override the PostHog host when using a region-specific or self-hosted instance.                                                              |
-| `POSTHOG_UPLOAD_SOURCEMAPS` | No       | Set to `true` in production only after the build environment has been configured for PostHog CLI sourcemap uploads.                          |
 
 ### Local Database Setup
 
@@ -112,7 +130,7 @@ Vercel prunes their deployment.
 
 | Command                    | What it covers                         | Requirements   |
 | -------------------------- | -------------------------------------- | -------------- |
-| `bun run test:unit`        | Cache logic + HTML parsing             | None           |
+| `bun run test:unit`        | App, endpoints, MCP, cache and parsing | None           |
 | `bun run test:db`          | Database integration (CacheRepository) | `DATABASE_URL` |
 | `bun run test:integration` | Endpoint tests (live scraping)         | Network access |
 

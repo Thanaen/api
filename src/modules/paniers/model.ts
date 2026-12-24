@@ -1,5 +1,5 @@
-import type { TSchema } from "@sinclair/typebox";
-import { Elysia, t } from "elysia";
+import { Elysia, t, type UnwrapSchema } from "elysia";
+import type { TSchema } from "typebox";
 
 export const CompositionItem = t.Object(
   {
@@ -11,7 +11,7 @@ export const CompositionItem = t.Object(
   },
   { description: "A product included in the basket with its origin" },
 );
-export type CompositionItem = typeof CompositionItem.static;
+export type CompositionItem = UnwrapSchema<typeof CompositionItem>;
 
 export const PanierSummary = t.Object(
   {
@@ -29,7 +29,7 @@ export const PanierSummary = t.Object(
   },
   { description: "Summary of a seasonal basket" },
 );
-export type PanierSummary = typeof PanierSummary.static;
+export type PanierSummary = UnwrapSchema<typeof PanierSummary>;
 
 export const PanierDetail = t.Object(
   {
@@ -58,7 +58,7 @@ export const PanierDetail = t.Object(
   },
   { description: "Full details of a seasonal basket, including composition" },
 );
-export type PanierDetail = typeof PanierDetail.static;
+export type PanierDetail = UnwrapSchema<typeof PanierDetail>;
 
 export const TimestampedResponse = <T extends TSchema>(dataSchema: T) =>
   t.Object({

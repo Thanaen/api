@@ -21,6 +21,29 @@ jobs:
       - run: bun run fmt:check
       - run: bun run test:unit
 
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install
+      - name: Check that the Dockerfile and package.json use the same Bun version
+        run: grep --fixed-strings "FROM oven/bun:$(jq -r '.packageManager | ltrimstr("bun@")' package.json) " Dockerfile
+      - run: docker build --tag api .
+      - run: docker run --detach --name api --publish 8080:80 api
+      - name: Test the running container
+        run: |
+          curl --silent --output /dev/null --retry 10 --retry-all-errors --retry-delay 1 http://localhost:8080/
+          bun test test/app.test.ts
+        env:
+          API_URL: http://localhost:8080
+      - name: Stop on SIGTERM
+        run: |
+          docker stop --time 10 api
+          test "$(docker inspect --format '{{.State.ExitCode}}' api)" = 0
+      - if: failure()
+        run: docker logs api
+
   client:
     runs-on: ubuntu-latest
     defaults:

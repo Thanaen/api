@@ -4,8 +4,8 @@ Use Bun as the runtime, package manager, script runner and test runner (`bun`, `
 
 ## Testing
 
-- `bun run test:unit`: cache and panier parsing, offline.
-- `bun test test/cinema-parsing.test.ts test/cinema-endpoints.test.ts test/mcp.test.ts`: cinema and MCP, offline. CI does not run these, so run them when you touch those modules.
+- `bun run test:unit`: all offline tests (app, cinema, MCP, cache and parsing).
+- `test/app.test.ts` also runs against a live server when `API_URL` is set. CI uses it to test the container.
 - `bun run test:integration`: scrapes the live panierdeladour.com site, so a failure can come from the site rather than from your change.
 - `bun run test:db`: needs `DATABASE_URL` and empties the `cache` table of that database. Plain `bun test` includes it when `DATABASE_URL` is set.
 
@@ -56,6 +56,7 @@ The `publish-client` workflow picks up the tag, verifies it matches `package.jso
 ## Notes
 
 - The skills in `.agents/skills` and `.claude/skills` are third-party copies that a bot updates from `skills-lock.json`. Don't edit them by hand: local changes get overwritten.
-- This repo runs Elysia 1.x, while the `elysiajs` skill documents v2. Follow the existing code where they differ: the handler comes before the options (`.get(path, handler, options)`), and model types come from TypeBox's `.static`. v1 docs: https://elysiajs.com/llms.txt.
-- To change the database schema, edit `src/db/schema.ts`, run `bun run db:generate`, and commit the resulting files in `drizzle/`. `db:migrate` applies pending migrations to whatever `DATABASE_URL` points to; CI and the Vercel build run it.
+- This repo runs an Elysia 2 release candidate, pinned to an exact version. Check the installed types when the `elysiajs` skill disagrees. v2 docs: https://next.elysiajs.com/llms.txt.
+- Production runs an executable compiled ahead of time (`build.ts`, `Dockerfile`). `src/index.ts` is loaded during the build, so keep `.listen()` in `src/server.ts` and register the same routes and hooks at build and at run time.
+- To change the database schema, edit `src/db/schema.ts`, run `bun run db:generate`, and commit the resulting files in `drizzle/`. `db:migrate` applies pending migrations to whatever `DATABASE_URL` points to; the CI `migrate` job runs it for production on each push to `master`. Vercel doesn't pass environment variables to the Dockerfile, so deployments never migrate, and a preview needs a manual run against its own Neon branch.
 - Don't bypass the type checker with `any`, `as`, `!` or `@ts-ignore`. Validate data that comes from outside (scraped pages, upstream JSON, database rows) before typing it.

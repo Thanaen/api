@@ -1,4 +1,4 @@
-import { Elysia, ElysiaCustomStatusResponse, t } from "elysia";
+import { Elysia, ElysiaStatus, t } from "elysia";
 
 import { secondsUntilNextSaturday1am } from "./cache";
 import { panierModels } from "./model";
@@ -11,9 +11,9 @@ const errorResponse = t.Object(
 
 export const paniers = new Elysia({ name: "paniers", prefix: "/paniersdeladour/paniers" })
   .use(panierModels)
-  .onAfterHandle(({ set, response }) => {
+  .onAfterHandle(({ set, responseValue }) => {
     const statusCode =
-      response instanceof ElysiaCustomStatusResponse ? response.code : (set.status ?? 200);
+      responseValue instanceof ElysiaStatus ? responseValue.status : (set.status ?? 200);
     if (statusCode === 200) {
       const sMaxAge = secondsUntilNextSaturday1am();
       set.headers["cache-control"] =
@@ -24,13 +24,6 @@ export const paniers = new Elysia({ name: "paniers", prefix: "/paniersdeladour/p
   })
   .get(
     "/",
-    async ({ status }) => {
-      try {
-        return await PanierService.list();
-      } catch {
-        return status(502, { message: "Failed to fetch upstream data" });
-      }
-    },
     {
       response: {
         200: "panier.list",
@@ -44,18 +37,16 @@ export const paniers = new Elysia({ name: "paniers", prefix: "/paniersdeladour/p
         tags: ["Paniers de l'Adour"],
       },
     },
-  )
-  .get(
-    "/:id",
-    async ({ params: { id }, status }) => {
+    async ({ status }) => {
       try {
-        const result = await PanierService.detail(id);
-        if (!result) return status(404, { message: "Panier not found" });
-        return result;
+        return await PanierService.list();
       } catch {
         return status(502, { message: "Failed to fetch upstream data" });
       }
     },
+  )
+  .get(
+    "/:id",
     {
       params: t.Object({
         id: t.Number({ description: "Unique product ID of the basket", example: 42 }),
@@ -72,5 +63,14 @@ export const paniers = new Elysia({ name: "paniers", prefix: "/paniersdeladour/p
           "Returns full details for a specific seasonal basket, including its description, weight, servings, and a composition table listing each product with its geographic origin. Returns 404 if no basket matches the given ID.",
         tags: ["Paniers de l'Adour"],
       },
+    },
+    async ({ params: { id }, status }) => {
+      try {
+        const result = await PanierService.detail(id);
+        if (!result) return status(404, { message: "Panier not found" });
+        return result;
+      } catch {
+        return status(502, { message: "Failed to fetch upstream data" });
+      }
     },
   );

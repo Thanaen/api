@@ -1,5 +1,5 @@
-import type { TSchema } from "@sinclair/typebox";
-import { Elysia, t } from "elysia";
+import { Elysia, t, type UnwrapSchema } from "elysia";
+import type { TSchema } from "typebox";
 
 export const Movie = t.Object(
   {
@@ -42,7 +42,7 @@ export const Movie = t.Object(
   },
   { description: "A movie currently showing at the cinema" },
 );
-export type Movie = typeof Movie.static;
+export type Movie = UnwrapSchema<typeof Movie>;
 
 export const TimestampedResponse = <T extends TSchema>(dataSchema: T) =>
   t.Object({

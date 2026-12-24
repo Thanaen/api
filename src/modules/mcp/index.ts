@@ -91,29 +91,23 @@ export const mcp = new Elysia({ name: "mcp", prefix: "/mcp" })
     "access-control-expose-headers": "mcp-protocol-version",
     vary: "Origin",
   })
-  .options(
-    "/",
-    ({ request }) => handleWithValidatedOrigin(request, () => new Response(null, { status: 204 })),
-    { detail: { hide: true } },
+  // The MCP handler reads the raw body itself, so Elysia must not consume it first.
+  .guard({ parse: "none" })
+  .options("/", { detail: { hide: true } }, ({ request }) =>
+    handleWithValidatedOrigin(request, () => new Response(null, { status: 204 })),
   )
-  .get(
-    "/",
-    ({ request }) =>
-      handleWithValidatedOrigin(
-        request,
-        () => new Response(null, { status: 405, headers: { allow: "POST, OPTIONS" } }),
-      ),
-    { detail: { hide: true } },
+  .get("/", { detail: { hide: true } }, ({ request }) =>
+    handleWithValidatedOrigin(
+      request,
+      () => new Response(null, { status: 405, headers: { allow: "POST, OPTIONS" } }),
+    ),
   )
-  .delete(
-    "/",
-    ({ request }) =>
-      handleWithValidatedOrigin(
-        request,
-        () => new Response(null, { status: 405, headers: { allow: "POST, OPTIONS" } }),
-      ),
-    { detail: { hide: true } },
+  .delete("/", { detail: { hide: true } }, ({ request }) =>
+    handleWithValidatedOrigin(
+      request,
+      () => new Response(null, { status: 405, headers: { allow: "POST, OPTIONS" } }),
+    ),
   )
-  .post("/", ({ request }) => handleWithValidatedOrigin(request, () => mcpHandler.fetch(request)), {
-    detail: { hide: true },
-  });
+  .post("/", { detail: { hide: true } }, ({ request }) =>
+    handleWithValidatedOrigin(request, () => mcpHandler.fetch(request)),
+  );
