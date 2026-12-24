@@ -28,7 +28,7 @@ docker run --rm --publish 8080:80 api
 API_URL=http://localhost:8080 bun test test/app.test.ts
 ```
 
-The Bun version is set in both `Dockerfile` and `packageManager` in `package.json`. Change them together.
+The Bun version is set in both `Dockerfile` and `packageManager` in `package.json`. Change them together: CI checks that they match.
 
 ## Database
 

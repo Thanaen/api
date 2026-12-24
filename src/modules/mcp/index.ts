@@ -91,6 +91,8 @@ export const mcp = new Elysia({ name: "mcp", prefix: "/mcp" })
     "access-control-expose-headers": "mcp-protocol-version",
     vary: "Origin",
   })
+  // The MCP handler reads the raw body itself, so Elysia must not consume it first.
+  .guard({ parse: "none" })
   .options("/", { detail: { hide: true } }, ({ request }) =>
     handleWithValidatedOrigin(request, () => new Response(null, { status: 204 })),
   )
@@ -106,7 +108,6 @@ export const mcp = new Elysia({ name: "mcp", prefix: "/mcp" })
       () => new Response(null, { status: 405, headers: { allow: "POST, OPTIONS" } }),
     ),
   )
-  // The MCP handler reads the raw body itself, so Elysia must not consume it first.
-  .post("/", { parse: "none", detail: { hide: true } }, ({ request }) =>
+  .post("/", { detail: { hide: true } }, ({ request }) =>
     handleWithValidatedOrigin(request, () => mcpHandler.fetch(request)),
   );

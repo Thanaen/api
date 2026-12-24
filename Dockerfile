@@ -9,11 +9,11 @@ COPY tsconfig.json build.ts ./
 COPY src src
 RUN bun run build
 
-# Vercel passes the project's environment variables as build arguments. Each preview
-# has its own Neon branch, so migrate it here. This stage isn't part of the final image.
+# Vercel passes the project's environment variables as build arguments, for previews
+# (each has its own Neon branch) and production. This stage isn't part of the final image.
 COPY drizzle drizzle
 ARG DATABASE_URL
-RUN if [ -n "$DATABASE_URL" ]; then bun run db:migrate; fi
+RUN if [ -n "$DATABASE_URL" ]; then bun run db:migrate; else echo "No DATABASE_URL: migrations skipped"; fi
 
 # The executable needs glibc and CA certificates, which this image has, and nothing else.
 FROM gcr.io/distroless/base-debian13

@@ -1,5 +1,5 @@
 import { openapi } from "@elysia/openapi";
-import { Elysia, NotFound, ParseError, ValidationError } from "elysia";
+import { Elysia, NotFound, ValidationError } from "elysia";
 import { autoHead } from "elysia/auto-head";
 
 import { cinema } from "./modules/cinema";
@@ -7,9 +7,13 @@ import { mcp } from "./modules/mcp";
 import { paniers } from "./modules/paniers";
 import { clientIp, flush, hashIp, track, trackException } from "./telemetry";
 
+// `derive` would skip unknown routes and rejected parameters in Elysia 2, while
+// `onRequest` sees every request.
 const requestStartedAt = new WeakMap<Request, number>();
 
-const app = new Elysia({ name: "api" })
+// With `abortSignal`, Elysia skips the remaining hooks when a client disconnects, so
+// abandoned requests would be missing from telemetry.
+const app = new Elysia({ name: "api", abortSignal: false })
   .onRequest(({ request }) => {
     requestStartedAt.set(request, Date.now());
   })
@@ -18,7 +22,7 @@ const app = new Elysia({ name: "api" })
     const pathname = url.pathname;
     const ip = clientIp(request);
     const statusCode = typeof set.status === "number" ? set.status : 200;
-    const now = Date.now();
+    const startedAt = requestStartedAt.get(request);
 
     track(
       "api_request",
@@ -27,7 +31,7 @@ const app = new Elysia({ name: "api" })
         path: pathname,
         method: request.method,
         status_code: statusCode,
-        duration_ms: now - (requestStartedAt.get(request) ?? now),
+        duration_ms: startedAt === undefined ? undefined : Date.now() - startedAt,
         source: pathname.startsWith("/mcp") ? "mcp" : "rest",
         $useragent: request.headers.get("user-agent") ?? "",
       },
@@ -40,13 +44,12 @@ const app = new Elysia({ name: "api" })
   // already rely on the bodies below, so keep them.
   .onError(NotFound, ({ status }) => status(404, "NOT_FOUND"))
   .onError(ValidationError, ({ error, status }) => {
+    // A response that breaks its own schema is our bug: answer 500 and track it below.
     if (error.type === "response") return;
     return status(422, { type: "validation", on: error.type, found: error.value });
   })
   // Expected failures were answered above, so only genuine ones reach error tracking.
   .onError(({ error, request, route }) => {
-    if (error instanceof ParseError) return;
-
     const ip = clientIp(request);
     const url = new URL(request.url);
     trackException(error, hashIp(ip), {

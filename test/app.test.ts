@@ -8,6 +8,7 @@ const apiUrl = process.env.API_URL;
 
 async function request(path: string, init?: RequestInit): Promise<Response> {
   if (apiUrl) return fetch(new URL(path, apiUrl), { redirect: "manual", ...init });
+  // autoHead() registers its routes asynchronously.
   await app.modules;
   return app.handle(new Request(new URL(path, "http://test.local"), init));
 }
@@ -60,6 +61,15 @@ describe("app", () => {
       "get /paniersdeladour/paniers/ listPaniers",
       "get /paniersdeladour/paniers/{id} getPanierById",
     ]);
+  });
+
+  test("doesn't parse the body of other MCP methods", async () => {
+    const response = await request("/mcp", {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: "{",
+    });
+    expect(response.status).toBe(405);
   });
 
   test("passes the raw request body to the MCP handler", async () => {
