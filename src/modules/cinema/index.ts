@@ -1,4 +1,4 @@
-import { Elysia, ElysiaCustomStatusResponse, t } from "elysia";
+import { Elysia, ElysiaStatus, t } from "elysia";
 
 import { secondsUntilNextWednesday4am } from "./cache";
 import { cinemaModels } from "./model";
@@ -11,9 +11,9 @@ const errorResponse = t.Object(
 
 export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
   .use(cinemaModels)
-  .onAfterHandle(({ set, response }) => {
+  .onAfterHandle(({ set, responseValue }) => {
     const statusCode =
-      response instanceof ElysiaCustomStatusResponse ? response.code : (set.status ?? 200);
+      responseValue instanceof ElysiaStatus ? responseValue.status : (set.status ?? 200);
     if (statusCode === 200) {
       const sMaxAge = secondsUntilNextWednesday4am();
       set.headers["cache-control"] =
@@ -24,13 +24,6 @@ export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
   })
   .get(
     "/",
-    async ({ status }) => {
-      try {
-        return await CinemaService.list();
-      } catch {
-        return status(502, { message: "Failed to fetch upstream data" });
-      }
-    },
     {
       response: {
         200: "cinema.movie.list",
@@ -44,18 +37,16 @@ export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
         tags: ["Mon Ciné Anglet"],
       },
     },
-  )
-  .get(
-    "/:id",
-    async ({ params: { id }, status }) => {
+    async ({ status }) => {
       try {
-        const result = await CinemaService.detail(id);
-        if (!result) return status(404, { message: "Movie not found" });
-        return result;
+        return await CinemaService.list();
       } catch {
         return status(502, { message: "Failed to fetch upstream data" });
       }
     },
+  )
+  .get(
+    "/:id",
     {
       params: t.Object({
         id: t.String({ description: "Unique movie ID", example: "317669" }),
@@ -72,5 +63,14 @@ export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
           "Returns full details for a specific movie currently showing at Mon Ciné Anglet, including synopsis, casting, direction, and production studio. Returns 404 if no movie matches the given ID.",
         tags: ["Mon Ciné Anglet"],
       },
+    },
+    async ({ params: { id }, status }) => {
+      try {
+        const result = await CinemaService.detail(id);
+        if (!result) return status(404, { message: "Movie not found" });
+        return result;
+      } catch {
+        return status(502, { message: "Failed to fetch upstream data" });
+      }
     },
   );

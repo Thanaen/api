@@ -1,0 +1,8 @@
+*
+!package.json
+!bun.lock
+!packages/api-client/package.json
+!tsconfig.json
+!build.ts
+!src
+!drizzle

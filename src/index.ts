@@ -1,18 +1,24 @@
-import { openapi } from "@elysiajs/openapi";
-import { Elysia } from "elysia";
+import { openapi } from "@elysia/openapi";
+import { Elysia, NotFound, ParseError, ValidationError } from "elysia";
+import { autoHead } from "elysia/auto-head";
 
 import { cinema } from "./modules/cinema";
 import { mcp } from "./modules/mcp";
 import { paniers } from "./modules/paniers";
 import { clientIp, flush, hashIp, track, trackException } from "./telemetry";
 
-const app = new Elysia()
-  .derive(() => ({ requestStartedAt: Date.now() }))
-  .onAfterResponse(async ({ request, set, route, requestStartedAt }) => {
+const requestStartedAt = new WeakMap<Request, number>();
+
+const app = new Elysia({ name: "api" })
+  .onRequest(({ request }) => {
+    requestStartedAt.set(request, Date.now());
+  })
+  .onAfterResponse(async ({ request, set, route }) => {
     const url = new URL(request.url);
     const pathname = url.pathname;
     const ip = clientIp(request);
     const statusCode = typeof set.status === "number" ? set.status : 200;
+    const now = Date.now();
 
     track(
       "api_request",
@@ -21,7 +27,7 @@ const app = new Elysia()
         path: pathname,
         method: request.method,
         status_code: statusCode,
-        duration_ms: Date.now() - requestStartedAt,
+        duration_ms: now - (requestStartedAt.get(request) ?? now),
         source: pathname.startsWith("/mcp") ? "mcp" : "rest",
         $useragent: request.headers.get("user-agent") ?? "",
       },
@@ -30,21 +36,28 @@ const app = new Elysia()
 
     await flush();
   })
-  .onError(({ error, code, request, route }) => {
-    // Elysia handles validation / not-found / parse errors as expected control flow,
-    // so only ship genuine failures to error tracking.
-    if (code === "VALIDATION" || code === "NOT_FOUND" || code === "PARSE") return;
+  // Elysia 2 answers these two with problem documents. Clients of the public API
+  // already rely on the bodies below, so keep them.
+  .onError(NotFound, ({ status }) => status(404, "NOT_FOUND"))
+  .onError(ValidationError, ({ error, status }) => {
+    if (error.type === "response") return;
+    return status(422, { type: "validation", on: error.type, found: error.value });
+  })
+  // Expected failures were answered above, so only genuine ones reach error tracking.
+  .onError(({ error, request, route }) => {
+    if (error instanceof ParseError) return;
 
     const ip = clientIp(request);
     const url = new URL(request.url);
     trackException(error, hashIp(ip), {
       route: route || url.pathname,
       method: request.method,
-      error_code: code,
     });
   })
   .use(
     openapi({
+      openapiVersion: "3.0.3",
+      exclude: { methods: ["OPTIONS", "HEAD"] },
       documentation: {
         info: {
           title: "Thanaen API",
@@ -78,8 +91,7 @@ const app = new Elysia()
   .use(paniers)
   .use(cinema)
   .use(mcp)
-  .get("/", ({ redirect }) => redirect("https://thanaen.dev"), {
-    detail: { hide: true },
-  });
+  .get("/", { detail: { hide: true } }, ({ redirect }) => redirect("https://thanaen.dev"))
+  .use(autoHead());
 
 export default app;
