@@ -61,31 +61,47 @@ jobs:
 
   test-db:
     runs-on: ubuntu-latest
-    # Serialize access to the shared long-lived ci-tests Neon branch so
-    # concurrent PRs don't stomp each other's schema / data.
-    concurrency:
-      group: neon-ci-tests-branch
-      cancel-in-progress: false
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
     env:
-      # Direct pooled connection string to the long-lived ci-tests Neon
-      # branch. Reusing one branch across all CI runs keeps the project's
-      # Neon branch count constant regardless of CI volume.
-      DATABASE_URL: ${{ secrets.CI_DATABASE_URL }}
+      # The proxy requires a localtest.me hostname; requests go to the fetch endpoint.
+      DATABASE_URL: postgres://postgres:postgres@db.localtest.me:5432/postgres
+      NEON_LOCAL_FETCH_ENDPOINT: http://localhost:4444/sql
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun install
 
-      - name: Reset schema on shared ci-tests branch
+      # @neondatabase/serverless sends its queries over HTTP, which Postgres
+      # doesn't understand. This image runs Neon's own proxy in front of it.
+      # The image's own TLS certificate expires on 2027-03-27, so each run generates one.
+      - name: Start the Neon HTTP proxy
         run: |
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
-          DROP SCHEMA IF EXISTS public CASCADE;
-          DROP SCHEMA IF EXISTS drizzle CASCADE;
-          CREATE SCHEMA public;
-          SQL
+          docker run --detach --name neon-proxy --network host \
+            --env PG_CONNECTION_STRING=postgres://postgres:postgres@localhost:5432/postgres \
+            --entrypoint bash \
+            ghcr.io/timowilhelm/local-neon-http-proxy@sha256:cd2ae14edf2feafbc3330492de5c80506f77274c3bd013154cdef697bdeb768a \
+            -c 'openssl req -new -x509 -days 2 -nodes -out server.pem -keyout server.key -subj "/CN=*.localtest.me" -addext "subjectAltName=DNS:*.localtest.me" && exec ./start.sh'
+          curl --silent --show-error --fail --output /dev/null \
+            --retry 30 --retry-all-errors --retry-delay 1 \
+            --header "Neon-Connection-String: $DATABASE_URL" \
+            --json '{"query":"SELECT 1","params":[]}' \
+            "$NEON_LOCAL_FETCH_ENDPOINT"
 
       - run: bun run db:migrate
       - run: bun run test:db
+      - if: failure()
+        run: docker logs neon-proxy
 
   migrate:
     if: github.event_name == 'push'
