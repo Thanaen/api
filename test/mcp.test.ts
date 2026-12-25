@@ -49,6 +49,51 @@ describe("MCP transport", () => {
     expect(result.cacheScope).toBe("public");
   });
 
+  test("doesn't advertise tool list changes", async () => {
+    const { client, transport } = createClient(true);
+    await client.connect(transport);
+
+    expect(client.getServerCapabilities()?.tools?.listChanged).toBe(false);
+  });
+
+  test("ends notification streams at once with a completion result", async () => {
+    const response = await app.handle(
+      new Request("http://test.local/mcp/", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-method": "subscriptions/listen",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 7,
+          method: "subscriptions/listen",
+          params: {
+            notifications: { toolsListChanged: true },
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientInfo": { name: "test", version: "1.0.0" },
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+        }),
+      }),
+    );
+    expect(response.status).toBe(200);
+
+    // Reading the whole body only finishes if the server closes the stream.
+    const messages = (await response.text())
+      .split("\n")
+      .filter((line) => line.startsWith("data: "))
+      .map((line) => JSON.parse(line.slice("data: ".length)));
+    expect(messages).toMatchObject([
+      { method: "notifications/subscriptions/acknowledged", params: { notifications: {} } },
+      { id: 7, result: { resultType: "complete" } },
+    ]);
+  });
+
   test("serves legacy protocol clients without a session", async () => {
     const { client, transport, responses } = createClient(false);
     await client.connect(transport);
