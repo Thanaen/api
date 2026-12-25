@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
-import { Cache, secondsUntilNextSaturday1am } from "../src/modules/paniers/cache";
+import { Cache, cached } from "../src/cache";
+import { secondsUntilNextSaturday1am } from "../src/modules/paniers/cache";
 
 afterEach(() => {
   Cache.clear();
@@ -24,6 +25,23 @@ describe("Cache.getWithMeta", () => {
 
     setSystemTime(new Date("2026-12-24T10:01:00.001Z"));
     expect(Cache.getWithMeta("key")).toBeNull();
+  });
+});
+
+describe("cached", () => {
+  test("shares one load between concurrent callers, and loads again after a failure", async () => {
+    let loads = 0;
+    const load = async () => {
+      loads++;
+      await Bun.sleep(1);
+      if (loads === 1) throw new Error("upstream down");
+      return loads;
+    };
+    const twice = () => Promise.allSettled([1, 2].map(() => cached("key", () => 60_000, load)));
+
+    expect((await twice()).map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+    expect(await twice()).toMatchObject([{ value: { data: 2 } }, { value: { data: 2 } }]);
+    expect(loads).toBe(2);
   });
 });
 

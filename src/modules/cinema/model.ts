@@ -54,8 +54,6 @@ export const TimestampedResponse = <T extends TSchema>(dataSchema: T) =>
     }),
   });
 
-export type TimestampedResult<T> = { data: T; lastUpdated: string };
-
 export const cinemaModels = new Elysia({ name: "cinema.models" }).model({
   "cinema.movie": TimestampedResponse(Movie),
   "cinema.movie.list": TimestampedResponse(t.Array(Movie)),

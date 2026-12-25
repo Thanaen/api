@@ -32,6 +32,15 @@ test("fetchScheduleMovieIds reads the IDs of the theater's schedule", async () =
   }
 });
 
+test("fetchScheduleMovieIds rejects a response without the theater", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({}));
+  try {
+    await expect(fetchScheduleMovieIds()).rejects.toThrow();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
 describe("mapToMovie", () => {
   test("maps every field", () => {
     expect(mapToMovie(moviesFixture[0])).toEqual({

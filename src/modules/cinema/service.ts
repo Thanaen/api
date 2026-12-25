@@ -1,7 +1,7 @@
-import { CacheRepository } from "../../db/cache-repository";
+import { cached, type TimestampedResult } from "../../cache";
 import { trackedFetch } from "../../telemetry";
-import { Cache, secondsUntilNextWednesday4am } from "./cache";
-import type { Movie, TimestampedResult } from "./model";
+import { secondsUntilNextWednesday4am } from "./cache";
+import type { Movie } from "./model";
 
 const BASE_URL = "https://www.moncine-anglet.com";
 const THEATER = { id: "P9022", timeZone: "Europe/Paris" };
@@ -22,11 +22,9 @@ interface UpstreamMovie {
   studio: { name: string };
 }
 
-interface ScheduleResponse {
-  [theaterId: string]: {
-    schedule: Record<string, unknown>;
-  };
-}
+type ScheduleResponse = {
+  [theaterId: string]: { schedule?: Record<string, unknown> } | undefined;
+} | null;
 
 function currentPlayWeekRange(): { from: string; to: string } {
   const now = new Date();
@@ -57,8 +55,8 @@ export async function fetchScheduleMovieIds(): Promise<string[]> {
   const url = `${BASE_URL}/api/gatsby-source-boxofficeapi/schedule?from=${from}&theaters=${theaters}&to=${to}`;
 
   const data = await fetchJson<ScheduleResponse>(url);
-  const schedule = data[THEATER.id]?.schedule;
-  if (!schedule) return [];
+  const schedule = data?.[THEATER.id]?.schedule;
+  if (!schedule) throw new Error("Upstream schedule is missing the theater");
 
   return Object.keys(schedule);
 }
@@ -103,49 +101,32 @@ export function mapToMovie(movie: UpstreamMovie): Movie {
   };
 }
 
+async function fetchProgramme(): Promise<Movie[]> {
+  const ids = await fetchScheduleMovieIds();
+  const movies = await fetchMovies(ids);
+  if (ids.length > 0 && movies.length === 0) {
+    throw new Error("Upstream returned none of the scheduled movies");
+  }
+  return movies.map(mapToMovie);
+}
+
+// An empty programme may only mean that the new one isn't published yet.
+export const EMPTY_PROGRAMME_TTL_SECONDS = 300;
+
+function programmeTtlMs(movies: Movie[]): number {
+  return (
+    (movies.length === 0 ? EMPTY_PROGRAMME_TTL_SECONDS : secondsUntilNextWednesday4am()) * 1000
+  );
+}
+
 export abstract class CinemaService {
-  static async list(): Promise<TimestampedResult<Movie[]>> {
-    const cached = Cache.getWithMeta<Movie[]>(LISTING_CACHE_KEY);
-    if (cached) return cached;
-
-    const dbCached = await CacheRepository.getWithMeta<Movie[]>(LISTING_CACHE_KEY);
-    if (dbCached) {
-      Cache.set(LISTING_CACHE_KEY, dbCached.data, secondsUntilNextWednesday4am() * 1000);
-      return dbCached;
-    }
-
-    const ids = await fetchScheduleMovieIds();
-    const upstream = await fetchMovies(ids);
-    const movies = upstream.map(mapToMovie);
-    const lastUpdated = new Date().toISOString();
-
-    Cache.set(LISTING_CACHE_KEY, movies, secondsUntilNextWednesday4am() * 1000);
-    await CacheRepository.set(LISTING_CACHE_KEY, movies, secondsUntilNextWednesday4am() * 1000);
-
-    return { data: movies, lastUpdated };
+  static list(): Promise<TimestampedResult<Movie[]>> {
+    return cached(LISTING_CACHE_KEY, programmeTtlMs, fetchProgramme);
   }
 
   static async detail(id: string): Promise<TimestampedResult<Movie> | null> {
-    const cacheKey = `cinema:detail:${id}`;
-
-    const cached = Cache.getWithMeta<Movie>(cacheKey);
-    if (cached) return cached;
-
-    const dbCached = await CacheRepository.getWithMeta<Movie>(cacheKey);
-    if (dbCached) {
-      Cache.set(cacheKey, dbCached.data, secondsUntilNextWednesday4am() * 1000);
-      return dbCached;
-    }
-
-    const upstream = await fetchMovies([id]);
-    if (upstream.length === 0) return null;
-
-    const detail = mapToMovie(upstream[0]);
-    const lastUpdated = new Date().toISOString();
-
-    Cache.set(cacheKey, detail, secondsUntilNextWednesday4am() * 1000);
-    await CacheRepository.set(cacheKey, detail, secondsUntilNextWednesday4am() * 1000);
-
-    return { data: detail, lastUpdated };
+    const { data: movies, lastUpdated } = await this.list();
+    const movie = movies.find((m) => m.id === id);
+    return movie ? { data: movie, lastUpdated } : null;
   }
 }

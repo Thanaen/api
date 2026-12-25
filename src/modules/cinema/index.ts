@@ -2,7 +2,7 @@ import { Elysia, ElysiaStatus, t } from "elysia";
 
 import { secondsUntilNextWednesday4am } from "./cache";
 import { cinemaModels } from "./model";
-import { CinemaService } from "./service";
+import { CinemaService, EMPTY_PROGRAMME_TTL_SECONDS } from "./service";
 
 const errorResponse = t.Object(
   { message: t.String({ description: "Human-readable error message" }) },
@@ -16,7 +16,7 @@ export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
       responseValue instanceof ElysiaStatus ? responseValue.status : (set.status ?? 200);
     if (statusCode === 200) {
       const sMaxAge = secondsUntilNextWednesday4am();
-      set.headers["cache-control"] =
+      set.headers["cache-control"] ??=
         `public, max-age=300, s-maxage=${sMaxAge}, stale-while-revalidate=3600`;
     } else {
       set.headers["cache-control"] = "no-store";
@@ -37,9 +37,13 @@ export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
         tags: ["Mon Ciné Anglet"],
       },
     },
-    async ({ status }) => {
+    async ({ set, status }) => {
       try {
-        return await CinemaService.list();
+        const programme = await CinemaService.list();
+        if (programme.data.length === 0) {
+          set.headers["cache-control"] = `public, max-age=${EMPTY_PROGRAMME_TTL_SECONDS}`;
+        }
+        return programme;
       } catch {
         return status(502, { message: "Failed to fetch upstream data" });
       }
@@ -60,7 +64,7 @@ export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
         operationId: "getCinemaMovieById",
         summary: "Get movie detail by ID",
         description:
-          "Returns full details for a specific movie currently showing at Mon Ciné Anglet, including synopsis, casting, direction, and production studio. Returns 404 if no movie matches the given ID.",
+          "Returns full details for a specific movie currently showing at Mon Ciné Anglet, including synopsis, casting, direction, and production studio. Returns 404 if no movie in the current programme matches the given ID.",
         tags: ["Mon Ciné Anglet"],
       },
     },

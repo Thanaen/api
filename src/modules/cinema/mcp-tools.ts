@@ -18,7 +18,7 @@ export function registerCinemaTools(server: McpServer) {
     "get_cinema_movie_detail",
     {
       description:
-        "Get full details for a movie by ID, including synopsis, casting, direction, production studio, and a direct URL to the movie page. Includes a lastUpdated timestamp.",
+        "Get full details for a movie currently showing, by ID, including synopsis, casting, direction, production studio, and a direct URL to the movie page. Includes a lastUpdated timestamp.",
       inputSchema: z.object({ id: z.string().describe("The movie ID") }),
     },
     ({ id }) =>

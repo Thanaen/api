@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
+import { Cache } from "../src/cache";
 import { paniers } from "../src/modules/paniers";
-import { Cache } from "../src/modules/paniers/cache";
 import { PanierService } from "../src/modules/paniers/service";
 
 const handle = (path: string) =>

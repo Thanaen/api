@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
+import { Cache } from "../src/cache";
 import { cinema } from "../src/modules/cinema";
-import { Cache } from "../src/modules/cinema/cache";
 import { CinemaService } from "../src/modules/cinema/service";
 
 const handle = (path: string) =>
@@ -38,6 +38,17 @@ describe("GET /moncine/movies", () => {
     expect(body).toEqual({ data: [mockMovie], lastUpdated: expect.any(String) });
   });
 
+  test("keeps an empty programme for five minutes only", async () => {
+    const spy = spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({ P9022: { schedule: {} } }),
+    );
+    const res = await handle("/");
+    spy.mockRestore();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+    expect((await res.json()).data).toEqual([]);
+  });
+
   test("returns 502 when service throws", async () => {
     const spy = spyOn(CinemaService, "list").mockImplementation(() =>
       Promise.reject(new Error("upstream down")),
@@ -54,7 +65,7 @@ describe("GET /moncine/movies", () => {
 
 describe("GET /moncine/movies/:id", () => {
   test("returns 200 with movie detail from cache", async () => {
-    Cache.set("cinema:detail:317669", mockMovie, 60_000);
+    Cache.set("cinema:list", [mockMovie], 60_000);
     const res = await handle("/317669");
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toMatch(
@@ -66,9 +77,8 @@ describe("GET /moncine/movies/:id", () => {
   });
 
   test("returns 404 for unknown ID", async () => {
-    const spy = spyOn(CinemaService, "detail").mockImplementation(() => Promise.resolve(null));
+    Cache.set("cinema:list", [mockMovie], 60_000);
     const res = await handle("/999999");
-    spy.mockRestore();
     expect(res.status).toBe(404);
     expect(res.headers.get("cache-control")).toBe("no-store");
 

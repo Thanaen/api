@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { eq } from "drizzle-orm";
 
+import { Cache, cached } from "../src/cache";
 import { getDb } from "../src/db";
 import { CacheRepository } from "../src/db/cache-repository";
 import { cache } from "../src/db/schema";
@@ -12,6 +13,7 @@ if (!hasDatabaseUrl) {
   test.skip("CacheRepository integration tests require DATABASE_URL", () => {});
 } else {
   afterEach(async () => {
+    Cache.clear();
     await CacheRepository.clear();
   });
 
@@ -27,6 +29,20 @@ if (!hasDatabaseUrl) {
         data: { a: "new" },
         lastUpdated: expect.stringMatching(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/),
       });
+    });
+
+    test("keeps its date once copied to memory", async () => {
+      await CacheRepository.set("key", "stored", 60_000);
+      const stored = await CacheRepository.getWithMeta<string>("key");
+      const read = () =>
+        cached<string>(
+          "key",
+          () => 60_000,
+          () => Promise.reject(new Error("unexpected load")),
+        );
+
+      await read();
+      expect(stored).toEqual(await read());
     });
 
     test("ignores expired entries", async () => {

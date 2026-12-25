@@ -31,11 +31,6 @@ async function withinDeadline<T>(operation: "read" | "write", query: Promise<T>)
 }
 
 export abstract class CacheRepository {
-  static async get<T>(key: string): Promise<T | null> {
-    const result = await this.getWithMeta<T>(key);
-    return result?.data ?? null;
-  }
-
   static async getWithMeta<T>(key: string): Promise<{ data: T; lastUpdated: string } | null> {
     if (!isDatabaseConfigured()) return null;
 

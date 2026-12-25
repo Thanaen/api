@@ -70,8 +70,6 @@ export const TimestampedResponse = <T extends TSchema>(dataSchema: T) =>
     }),
   });
 
-export type TimestampedResult<T> = { data: T; lastUpdated: string };
-
 export const panierModels = new Elysia({ name: "paniers.models" }).model({
   "panier.summary": PanierSummary,
   "panier.detail": TimestampedResponse(PanierDetail),
