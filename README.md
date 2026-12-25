@@ -37,7 +37,7 @@ The Bun version is set in both `Dockerfile` and `packageManager` in `package.jso
 The API uses a two-tier caching strategy to minimize upstream scraping:
 
 1. **L1 — In-memory** (`src/modules/paniers/cache.ts`): TTL-based `Map` cache. Fastest, but lost on every Vercel cold start.
-2. **L2 — Neon PostgreSQL** (`src/db/cache-repository.ts`): Persistent cache using Drizzle ORM over `@neondatabase/serverless`. Survives cold starts. Stores up to 4 historical entries per cache key.
+2. **L2 — Neon PostgreSQL** (`src/db/cache-repository.ts`): Persistent cache using Drizzle ORM over `@neondatabase/serverless`. Survives cold starts. Stores up to 4 historical entries per cache key. If it fails or takes more than 1.5 s, the API goes on without it.
 3. **Upstream scrape**: Falls through to scraping when both caches miss.
 
 ### Environment Variables
@@ -46,12 +46,16 @@ The API uses a two-tier caching strategy to minimize upstream scraping:
 | --------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DATABASE_URL`              | No       | Neon PostgreSQL connection string for the persistent L2 cache. Without it, the API falls back to in-memory cache plus live upstream fetches. |
 | `NEON_LOCAL_FETCH_ENDPOINT` | No       | Set to `http://localhost:5432/sql` when using neon-local for local dev.                                                                      |
-| `POSTHOG_API_KEY`           | No       | Enables PostHog server-side telemetry and error tracking.                                                                                    |
+| `POSTHOG_API_KEY`           | No       | PostHog project token ([safe to expose](https://posthog.com/docs/api/leaked-api-keys)). Enables server-side telemetry and error tracking.    |
 | `POSTHOG_HOST`              | No       | Override the PostHog host when using a region-specific or self-hosted instance.                                                              |
+
+On Vercel, the Neon integration sets `DATABASE_URL` and related variables for Production and Preview only. They are marked **Sensitive**, which Vercel doesn't allow on a connection that includes Development. Their values can't be read back from Vercel, not even with `vercel env pull`, so use neon-local for local work (see below).
+
+To change the environments or the Sensitive option, open the database under _Storage_ in Vercel, then _Projects → Update Project Connection_.
 
 ### Local Database Setup
 
-1. Add to `.env.local`:
+1. Add to `.env.local` (the Neon values come from the Neon console):
 
    ```
    NEON_API_KEY=<your-neon-api-key>
@@ -89,24 +93,21 @@ After changing `src/db/schema.ts`, run `db:generate` and commit the resulting mi
 
 ### CI database testing
 
-CI's `test-db` job connects **directly** to a single long-lived Neon branch
-named `ci-tests` (reused across every run) via its pooled connection string.
-The schema is dropped and re-migrated at the start of each run. This keeps
-the project's Neon branch count constant regardless of PR volume and avoids
-spawning a `neon_local` container.
+CI's `test-db` job starts an empty Postgres container for each run, applies the
+migrations in `drizzle/`, then runs `bun run test:db`. It needs no secret and
+never connects to Neon. The app's driver sends queries over HTTP, so the job
+puts Neon's proxy in front of Postgres, using the
+[local-neon-http-proxy](https://github.com/TimoWilhelm/local-neon-http-proxy)
+image.
 
-Required GitHub Actions secrets:
+GitHub Actions secrets used by the other jobs:
 
-| Secret              | Purpose                                                                                  |
-| ------------------- | ---------------------------------------------------------------------------------------- |
-| `CI_DATABASE_URL`   | Pooled connection string for the `ci-tests` Neon branch (copy from Neon dashboard).      |
-| `NEON_API_KEY`      | Neon API key — used by the cleanup workflow.                                             |
-| `NEON_PROJECT_ID`   | Neon project ID — used by the cleanup workflow.                                          |
-| `NEON_CI_BRANCH_ID` | ID of the `ci-tests` branch — used by the cleanup workflow to preserve it during purges. |
-| `DATABASE_URL`      | Production connection string — used only by the `migrate` job on pushes to master.       |
-
-The `test-db` job uses a `concurrency: neon-ci-tests-branch` group so only
-one run mutates the shared branch at a time.
+| Secret              | Purpose                                                                            |
+| ------------------- | ---------------------------------------------------------------------------------- |
+| `DATABASE_URL`      | Production connection string — used only by the `migrate` job on pushes to master. |
+| `NEON_API_KEY`      | Neon API key — used by the cleanup workflow.                                       |
+| `NEON_PROJECT_ID`   | Neon project ID — used by the cleanup workflow.                                    |
+| `NEON_CI_BRANCH_ID` | ID of the former `ci-tests` branch, which the cleanup workflow still preserves.    |
 
 ### Neon branch hygiene
 
@@ -117,8 +118,9 @@ Two safety nets guard against branch-limit exhaustion:
    Vercel preview branches and cancelled-CI edge cases. Can be run manually
    via `workflow_dispatch` with a `dry_run` option.
 2. **Vercel Ignored Build Step** — `scripts/vercel-ignore-build.sh` skips
-   preview builds (and therefore Neon branch creation) for changes that
-   only touch docs, `packages/api-client/**`, `.github/**`, or `scripts/**`.
+   builds (and therefore Neon branch creation for previews) for changes that
+   touch nothing in the image: only `Dockerfile`, `.dockerignore`, `vercel.json`
+   and the files that `.dockerignore` lets through (its `!` lines) trigger a build.
    Configure it in Vercel: _Settings → Git → Ignored Build Step → Run my own
    command_ → `bash scripts/vercel-ignore-build.sh`.
 

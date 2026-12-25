@@ -16,6 +16,9 @@ function createMcpServer(): McpServer {
       version: "1.0.0",
     },
     {
+      // The tools are fixed at build time. The SDK advertises list-change notifications
+      // by default, and clients then hold a stream open to wait for them.
+      capabilities: { tools: { listChanged: false } },
       cacheHints: {
         "server/discover": { ttlMs: 300_000, cacheScope: "public" },
         "tools/list": { ttlMs: 300_000, cacheScope: "public" },
@@ -29,7 +32,24 @@ function createMcpServer(): McpServer {
   return server;
 }
 
-const mcpHandler = createMcpHandler(createMcpServer, { legacy: "stateless" });
+const createHandler = () => createMcpHandler(createMcpServer, { legacy: "stateless" });
+const mcpHandler = createHandler();
+
+async function handleMcpPost(request: Request): Promise<Response> {
+  // The SDK checks that this header matches the body.
+  if (request.headers.get("mcp-method") !== "subscriptions/listen") {
+    return mcpHandler.fetch(request);
+  }
+
+  // There is nothing to notify, and an open stream runs until Vercel's 300 second
+  // timeout. Closing the handler ends its streams with the completion result the
+  // protocol defines. This request gets its own handler so no other one is affected.
+  const handler = createHandler();
+  const response = await handler.fetch(request);
+  await handler.close();
+  return response;
+}
+
 const allowedOriginHostnames = [
   ...localhostAllowedOrigins(),
   "api.thanaen.dev",
@@ -109,5 +129,5 @@ export const mcp = new Elysia({ name: "mcp", prefix: "/mcp" })
     ),
   )
   .post("/", { detail: { hide: true } }, ({ request }) =>
-    handleWithValidatedOrigin(request, () => mcpHandler.fetch(request)),
+    handleWithValidatedOrigin(request, () => handleMcpPost(request)),
   );
