@@ -37,7 +37,7 @@ The Bun version is set in both `Dockerfile` and `packageManager` in `package.jso
 The API uses a two-tier caching strategy to minimize upstream scraping:
 
 1. **L1 — In-memory** (`src/modules/paniers/cache.ts`): TTL-based `Map` cache. Fastest, but lost on every Vercel cold start.
-2. **L2 — Neon PostgreSQL** (`src/db/cache-repository.ts`): Persistent cache using Drizzle ORM over `@neondatabase/serverless`. Survives cold starts. Stores up to 4 historical entries per cache key.
+2. **L2 — Neon PostgreSQL** (`src/db/cache-repository.ts`): Persistent cache using Drizzle ORM over `@neondatabase/serverless`. Survives cold starts. Stores up to 4 historical entries per cache key. If it fails or takes more than 1.5 s, the API goes on without it.
 3. **Upstream scrape**: Falls through to scraping when both caches miss.
 
 ### Environment Variables
