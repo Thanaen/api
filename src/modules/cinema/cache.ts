@@ -11,7 +11,5 @@ export function secondsUntilNextWednesday4am(): number {
   return Math.max(60, Math.floor((target.getTime() - now.getTime()) / 1000));
 }
 
-// An empty programme may only mean that the new one isn't published yet.
-export function programmeTtlSeconds(movies: readonly unknown[]): number {
-  return movies.length === 0 ? 300 : secondsUntilNextWednesday4am();
-}
+// An empty or partial programme may only mean that the new one isn't fully published yet.
+export const INCOMPLETE_PROGRAMME_TTL_SECONDS = 300;

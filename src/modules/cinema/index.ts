@@ -1,6 +1,6 @@
 import { Elysia, ElysiaStatus, t } from "elysia";
 
-import { programmeTtlSeconds, secondsUntilNextWednesday4am } from "./cache";
+import { INCOMPLETE_PROGRAMME_TTL_SECONDS, secondsUntilNextWednesday4am } from "./cache";
 import { cinemaModels } from "./model";
 import { CinemaService } from "./service";
 
@@ -41,7 +41,7 @@ export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
       try {
         const programme = await CinemaService.list();
         if (programme.data.length === 0) {
-          set.headers["cache-control"] = `public, max-age=${programmeTtlSeconds(programme.data)}`;
+          set.headers["cache-control"] = `public, max-age=${INCOMPLETE_PROGRAMME_TTL_SECONDS}`;
         }
         return programme;
       } catch {

@@ -1,6 +1,7 @@
 import { CacheRepository } from "./db/cache-repository";
 
 export type TimestampedResult<T> = { data: T; lastUpdated: string };
+type Loaded<T> = { data: T; ttlMs: number };
 
 const store = new Map<string, { result: TimestampedResult<unknown>; expiresAt: number }>();
 const inFlight = new Map<string, Promise<unknown>>();
@@ -36,8 +37,7 @@ export abstract class Cache {
  */
 export async function cached<T>(
   key: string,
-  ttlMs: (data: T) => number,
-  load: () => Promise<T>,
+  load: () => Promise<Loaded<T>>,
 ): Promise<TimestampedResult<T>> {
   const inMemory = Cache.getWithMeta<T>(key);
   if (inMemory) return inMemory;
@@ -45,15 +45,14 @@ export async function cached<T>(
   const pending = inFlight.get(key);
   if (pending) return pending as Promise<TimestampedResult<T>>;
 
-  const lookup = lookUp(key, ttlMs, load).finally(() => inFlight.delete(key));
+  const lookup = lookUp(key, load).finally(() => inFlight.delete(key));
   inFlight.set(key, lookup);
   return lookup;
 }
 
 async function lookUp<T>(
   key: string,
-  ttlMs: (data: T) => number,
-  load: () => Promise<T>,
+  load: () => Promise<Loaded<T>>,
 ): Promise<TimestampedResult<T>> {
   const stored = await CacheRepository.getWithMeta<T>(key);
   if (stored) {
@@ -62,10 +61,9 @@ async function lookUp<T>(
     return stored.result;
   }
 
-  const data = await load();
+  const { data, ttlMs } = await load();
   const lastUpdated = new Date().toISOString();
-  const ttl = ttlMs(data);
-  Cache.set(key, data, ttl, lastUpdated);
-  await CacheRepository.set(key, data, ttl);
+  Cache.set(key, data, ttlMs, lastUpdated);
+  await CacheRepository.set(key, data, ttlMs);
   return { data, lastUpdated };
 }

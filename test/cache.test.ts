@@ -35,9 +35,9 @@ describe("cached", () => {
       loads++;
       await Bun.sleep(1);
       if (loads === 1) throw new Error("upstream down");
-      return loads;
+      return { data: loads, ttlMs: 60_000 };
     };
-    const twice = () => Promise.allSettled([1, 2].map(() => cached("key", () => 60_000, load)));
+    const twice = () => Promise.allSettled([1, 2].map(() => cached("key", load)));
 
     expect((await twice()).map(({ status }) => status)).toEqual(["rejected", "rejected"]);
     expect(await twice()).toMatchObject([{ value: { data: 2 } }, { value: { data: 2 } }]);

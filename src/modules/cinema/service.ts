@@ -1,6 +1,6 @@
 import { cached, type TimestampedResult } from "../../cache";
 import { trackedFetch } from "../../telemetry";
-import { programmeTtlSeconds } from "./cache";
+import { INCOMPLETE_PROGRAMME_TTL_SECONDS, secondsUntilNextWednesday4am } from "./cache";
 import type { Movie } from "./model";
 
 const BASE_URL = "https://www.moncine-anglet.com";
@@ -101,22 +101,21 @@ export function mapToMovie(movie: UpstreamMovie): Movie {
   };
 }
 
-async function fetchProgramme(): Promise<Movie[]> {
+async function loadProgramme(): Promise<{ data: Movie[]; ttlMs: number }> {
   const ids = await fetchScheduleMovieIds();
   const movies = await fetchMovies(ids);
   if (ids.length > 0 && movies.length === 0) {
     throw new Error("Upstream returned none of the scheduled movies");
   }
-  return movies.map(mapToMovie);
+
+  const complete = ids.length > 0 && movies.length >= ids.length;
+  const ttlSeconds = complete ? secondsUntilNextWednesday4am() : INCOMPLETE_PROGRAMME_TTL_SECONDS;
+  return { data: movies.map(mapToMovie), ttlMs: ttlSeconds * 1000 };
 }
 
 export abstract class CinemaService {
   static list(): Promise<TimestampedResult<Movie[]>> {
-    return cached(
-      LISTING_CACHE_KEY,
-      (movies) => programmeTtlSeconds(movies) * 1000,
-      fetchProgramme,
-    );
+    return cached(LISTING_CACHE_KEY, loadProgramme);
   }
 
   static async detail(id: string): Promise<TimestampedResult<Movie> | null> {

@@ -100,13 +100,14 @@ export function parseDetailHtml(html: string, id: number): Omit<PanierDetail, "i
   };
 }
 
-const untilNextReset = () => secondsUntilNextSaturday1am() * 1000;
+const ttlMs = () => secondsUntilNextSaturday1am() * 1000;
 
 export abstract class PanierService {
   static list(): Promise<TimestampedResult<PanierSummary[]>> {
-    return cached(LISTING_CACHE_KEY, untilNextReset, async () =>
-      parseListingHtml(await fetchPage(BASE_URL + LISTING_PATH)),
-    );
+    return cached(LISTING_CACHE_KEY, async () => ({
+      data: parseListingHtml(await fetchPage(BASE_URL + LISTING_PATH)),
+      ttlMs: ttlMs(),
+    }));
   }
 
   static async detail(id: number): Promise<TimestampedResult<PanierDetail> | null> {
@@ -114,9 +115,9 @@ export abstract class PanierService {
     const panier = paniers.find((p) => p.id === id);
     if (!panier) return null;
 
-    return cached(`paniers:detail:${id}`, untilNextReset, async () => ({
-      id,
-      ...parseDetailHtml(await fetchPage(panier.url), id),
+    return cached(`paniers:detail:${id}`, async () => ({
+      data: { id, ...parseDetailHtml(await fetchPage(panier.url), id) },
+      ttlMs: ttlMs(),
     }));
   }
 }

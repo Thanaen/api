@@ -37,11 +37,7 @@ if (!hasDatabaseUrl) {
       await CacheRepository.set("key", "stored", 1_000);
       const stored = await CacheRepository.getWithMeta<string>("key");
       const read = () =>
-        cached(
-          "key",
-          () => 60_000,
-          () => Promise.resolve("loaded again"),
-        );
+        cached("key", () => Promise.resolve({ data: "loaded again", ttlMs: 60_000 }));
 
       await read();
       await CacheRepository.clear();

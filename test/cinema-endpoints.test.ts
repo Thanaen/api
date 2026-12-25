@@ -59,6 +59,24 @@ describe("GET /moncine/movies", () => {
     }
   });
 
+  test("asks again after five minutes when a scheduled movie is missing", async () => {
+    const [missing] = moviesFixture;
+    const spy = spyOn(globalThis, "fetch");
+    try {
+      spy.mockResolvedValueOnce(Response.json(scheduleFixture));
+      spy.mockResolvedValueOnce(Response.json([{ ...missing, id: "327878" }]));
+      expect((await handle(`/${missing.id}`)).status).toBe(404);
+
+      setSystemTime(new Date(Date.now() + 301_000));
+      spy.mockResolvedValueOnce(Response.json(scheduleFixture));
+      spy.mockResolvedValueOnce(Response.json(moviesFixture));
+      expect((await handle(`/${missing.id}`)).status).toBe(200);
+    } finally {
+      spy.mockRestore();
+      setSystemTime();
+    }
+  });
+
   test("returns 502 when none of the scheduled movies come back", async () => {
     const spy = spyOn(globalThis, "fetch");
     spy.mockResolvedValueOnce(Response.json(scheduleFixture));
