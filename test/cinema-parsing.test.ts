@@ -1,91 +1,68 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 
 import { secondsUntilNextWednesday4am } from "../src/modules/cinema/cache";
-import { mapToMovie } from "../src/modules/cinema/service";
+import { fetchScheduleMovieIds, mapToMovie } from "../src/modules/cinema/service";
 import moviesFixture from "./fixtures/cinema-movies.json";
 import scheduleFixture from "./fixtures/cinema-schedule.json";
 
+type UpstreamMovie = Parameters<typeof mapToMovie>[0];
+
 describe("secondsUntilNextWednesday4am", () => {
-  test("returns a positive number", () => {
-    expect(secondsUntilNextWednesday4am()).toBeGreaterThan(0);
+  afterEach(() => {
+    setSystemTime();
   });
 
-  test("returns at least 60 seconds", () => {
-    expect(secondsUntilNextWednesday4am()).toBeGreaterThanOrEqual(60);
+  test.each([
+    ["the day before", "2026-12-22T04:00:00Z", 24 * 3600],
+    ["earlier the same day", "2026-12-23T03:00:00Z", 3600],
+    ["exactly on time", "2026-12-23T04:00:00Z", 7 * 24 * 3600],
+    ["less than a minute before", "2026-12-23T03:59:30Z", 60],
+  ])("%s", (_, now, expected) => {
+    setSystemTime(new Date(now));
+    expect(secondsUntilNextWednesday4am()).toBe(expected);
   });
 });
 
-describe("schedule parsing", () => {
-  test("extracts movie IDs from schedule response", () => {
-    const schedule = scheduleFixture.P9022.schedule;
-    const ids = Object.keys(schedule);
-    expect(ids.sort()).toEqual(["1000016304", "317669", "327878"]);
-  });
-
-  test("handles empty schedule", () => {
-    const empty = { P9022: { schedule: {} } };
-    expect(Object.keys(empty.P9022.schedule)).toEqual([]);
-  });
+test("fetchScheduleMovieIds reads the IDs of the theater's schedule", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(Response.json(scheduleFixture));
+  try {
+    expect((await fetchScheduleMovieIds()).sort()).toEqual(["1000016304", "317669", "327878"]);
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });
 
 describe("mapToMovie", () => {
-  const movie = mapToMovie(moviesFixture[0] as Parameters<typeof mapToMovie>[0]);
-
-  test("maps id", () => {
-    expect(movie.id).toBe("317669");
+  test("maps every field", () => {
+    expect(mapToMovie(moviesFixture[0])).toEqual({
+      id: "317669",
+      title: "Marsupilami",
+      genres: "Comédie, Aventure, Famille",
+      production: "Pathé Films",
+      casting: ["Philippe Lacheau", "Jamel Debbouze", "Élodie Fontan"],
+      direction: ["Philippe Lacheau"],
+      poster: "https://all.web.img.acsta.net/img/b2/cb/b2cb998b62863d43cdd9a5f49c5ea4e6.jpg",
+      releaseDate: "2026-02-04T00:00:00.000Z",
+      runtime: 5940,
+      synopsis: "Pour sauver son emploi, David accepte un plan foireux.",
+      url: "https://www.moncine-anglet.com/movies/317669-marsupilami/",
+    });
   });
 
-  test("maps title", () => {
-    expect(movie.title).toBe("Marsupilami");
-  });
-
-  test("maps genres", () => {
-    expect(movie.genres).toBe("Comédie, Aventure, Famille");
-  });
-
-  test("maps poster", () => {
-    expect(movie.poster).toContain("acsta.net");
-  });
-
-  test("maps releaseDate", () => {
-    expect(movie.releaseDate).toBe("2026-02-04T00:00:00.000Z");
-  });
-
-  test("maps runtime", () => {
-    expect(movie.runtime).toBe(5940);
-  });
-
-  test("maps production from studio.name", () => {
-    expect(movie.production).toBe("Pathé Films");
-  });
-
-  test("maps casting array", () => {
-    expect(movie.casting).toEqual(["Philippe Lacheau", "Jamel Debbouze", "Élodie Fontan"]);
-  });
-
-  test("maps direction array", () => {
-    expect(movie.direction).toEqual(["Philippe Lacheau"]);
-  });
-
-  test("maps synopsis from locale", () => {
-    expect(movie.synopsis).toBe("Pour sauver son emploi, David accepte un plan foireux.");
-  });
-
-  test("handles missing optional fields gracefully", () => {
-    const minimal = mapToMovie({
+  test("fills in fields the upstream site leaves out", () => {
+    const partial = { id: "999", title: "Test" } as UpstreamMovie;
+    expect(mapToMovie(partial)).toEqual({
       id: "999",
       title: "Test",
-      runtime: 0,
       genres: "",
-      poster: "",
+      production: "",
       casting: [],
       direction: [],
-      release: "",
-      locale: { synopsis: "" },
-      studio: { name: "" },
+      poster: "",
+      releaseDate: "",
+      runtime: 0,
+      synopsis: "",
+      url: "https://www.moncine-anglet.com/movies/999-test/",
     });
-    expect(minimal.production).toBe("");
-    expect(minimal.casting).toEqual([]);
-    expect(minimal.synopsis).toBe("");
   });
 });

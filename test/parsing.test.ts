@@ -19,31 +19,20 @@ describe("parsePrice", () => {
 });
 
 describe("parseListingHtml", () => {
-  const paniers = parseListingHtml(listingHtml);
-
-  test("extracts all unique products", () => {
-    expect(paniers).toHaveLength(3);
-  });
-
-  test("deduplicates products from grid/list views", () => {
-    const ids = paniers.map((p) => p.id);
-    expect(ids).toEqual([3, 2, 4]);
-  });
-
-  test("parses product fields correctly", () => {
-    const petit = paniers.find((p) => p.id === 3)!;
-    expect(petit.name).toBe("LE PETIT PANIER");
-    expect(petit.price).toBe(15);
-    expect(petit.url).toBe(
-      "https://www.panierdeladour.com/les-paniers-de-saison/3-le-panier-duo.html",
-    );
-    expect(petit.imageUrl).toBe(
-      "https://www.panierdeladour.com/618-home_default/le-panier-duo.jpg",
-    );
-  });
-
-  test("parses all prices correctly", () => {
-    expect(paniers.map((p) => p.price)).toEqual([15, 20, 30]);
+  test("returns each product once, in page order", () => {
+    const paniers = parseListingHtml(listingHtml);
+    expect(paniers.map(({ id, price }) => [id, price])).toEqual([
+      [3, 15],
+      [2, 20],
+      [4, 30],
+    ]);
+    expect(paniers[0]).toEqual({
+      id: 3,
+      name: "LE PETIT PANIER",
+      price: 15,
+      url: "https://www.panierdeladour.com/les-paniers-de-saison/3-le-panier-duo.html",
+      imageUrl: "https://www.panierdeladour.com/618-home_default/le-panier-duo.jpg",
+    });
   });
 
   test("returns empty array for empty HTML", () => {
@@ -52,41 +41,21 @@ describe("parseListingHtml", () => {
 });
 
 describe("parseDetailHtml", () => {
-  const detail = parseDetailHtml(detailHtml, 1);
-
-  test("extracts product name", () => {
-    expect(detail.name).toBe("LE PANIER BIO");
-  });
-
-  test("extracts price from content attribute", () => {
-    expect(detail.price).toBe(20);
-  });
-
-  test("extracts description from first paragraph", () => {
-    expect(detail.description).toContain("Assortiment de fruits et légumes");
-  });
-
-  test("extracts weight", () => {
-    expect(detail.weight).toBe("ENVIRON 4 KG");
-  });
-
-  test("extracts servings", () => {
-    expect(detail.servings).toBe("pour 1 à 2 personnes");
-  });
-
-  test("extracts product image", () => {
-    expect(detail.imageUrl).toBe(
-      "https://www.panierdeladour.com/617-large_default/le-panier-bio.jpg",
-    );
-  });
-
-  test("extracts composition items", () => {
-    expect(detail.composition).toEqual([
-      { name: "THYM", origin: "Landes 40" },
-      { name: "BETTERAVE CRUE", origin: "Landes 40" },
-      { name: "PANAIS", origin: "Sud-ouest" },
-      { name: "POMELO", origin: "Espagne" },
-    ]);
+  test("extracts every field", () => {
+    expect(parseDetailHtml(detailHtml, 1)).toEqual({
+      name: "LE PANIER BIO",
+      price: 20,
+      description: expect.stringContaining("Assortiment de fruits et légumes"),
+      weight: "ENVIRON 4 KG",
+      servings: "pour 1 à 2 personnes",
+      imageUrl: "https://www.panierdeladour.com/617-large_default/le-panier-bio.jpg",
+      composition: [
+        { name: "THYM", origin: "Landes 40" },
+        { name: "BETTERAVE CRUE", origin: "Landes 40" },
+        { name: "PANAIS", origin: "Sud-ouest" },
+        { name: "POMELO", origin: "Espagne" },
+      ],
+    });
   });
 
   test("handles product page without composition table", () => {
