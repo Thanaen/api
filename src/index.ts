@@ -19,12 +19,13 @@ const app = new Elysia({ name: "api", abortSignal: false })
 
     // The REST API is public and has no credentials, so any website may read it.
     // MCP validates origins itself.
-    if (new URL(request.url).pathname.startsWith("/mcp")) return;
+    if (/^\/mcp\/?$/.test(new URL(request.url).pathname)) return;
     set.headers["access-control-allow-origin"] = "*";
     if (request.method === "OPTIONS") {
       set.headers["access-control-allow-methods"] = "GET, HEAD, OPTIONS";
       set.headers["access-control-allow-headers"] = "*";
       set.headers["access-control-max-age"] = "86400";
+      set.status = 204; // Read by the telemetry hook.
       return new Response(null, { status: 204 });
     }
   })
