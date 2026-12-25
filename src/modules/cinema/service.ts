@@ -1,6 +1,6 @@
 import { cached, type TimestampedResult } from "../../cache";
 import { trackedFetch } from "../../telemetry";
-import { secondsUntilNextWednesday4am } from "./cache";
+import { programmeTtlSeconds } from "./cache";
 import type { Movie } from "./model";
 
 const BASE_URL = "https://www.moncine-anglet.com";
@@ -110,18 +110,13 @@ async function fetchProgramme(): Promise<Movie[]> {
   return movies.map(mapToMovie);
 }
 
-// An empty programme may only mean that the new one isn't published yet.
-export const EMPTY_PROGRAMME_TTL_SECONDS = 300;
-
-function programmeTtlMs(movies: Movie[]): number {
-  return (
-    (movies.length === 0 ? EMPTY_PROGRAMME_TTL_SECONDS : secondsUntilNextWednesday4am()) * 1000
-  );
-}
-
 export abstract class CinemaService {
   static list(): Promise<TimestampedResult<Movie[]>> {
-    return cached(LISTING_CACHE_KEY, programmeTtlMs, fetchProgramme);
+    return cached(
+      LISTING_CACHE_KEY,
+      (movies) => programmeTtlSeconds(movies) * 1000,
+      fetchProgramme,
+    );
   }
 
   static async detail(id: string): Promise<TimestampedResult<Movie> | null> {

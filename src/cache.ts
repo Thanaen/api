@@ -57,13 +57,15 @@ async function lookUp<T>(
 ): Promise<TimestampedResult<T>> {
   const stored = await CacheRepository.getWithMeta<T>(key);
   if (stored) {
-    Cache.set(key, stored.data, ttlMs(stored.data), stored.lastUpdated);
-    return stored;
+    const { data, lastUpdated } = stored.result;
+    Cache.set(key, data, stored.expiresAt.getTime() - Date.now(), lastUpdated);
+    return stored.result;
   }
 
   const data = await load();
   const lastUpdated = new Date().toISOString();
-  Cache.set(key, data, ttlMs(data), lastUpdated);
-  await CacheRepository.set(key, data, ttlMs(data));
+  const ttl = ttlMs(data);
+  Cache.set(key, data, ttl, lastUpdated);
+  await CacheRepository.set(key, data, ttl);
   return { data, lastUpdated };
 }

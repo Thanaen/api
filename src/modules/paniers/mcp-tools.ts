@@ -9,7 +9,7 @@ export function registerPanierTools(server: McpServer) {
     "list_paniers",
     {
       description:
-        "List all seasonal baskets from panierdeladour.com with name, price, and image. Includes a lastUpdated timestamp.",
+        "List all seasonal baskets from panierdeladour.com with name, price, and image. Baskets without a readable price are left out. Includes a lastUpdated timestamp.",
     },
     () => withMcpTelemetry({ tool: "list_paniers" }, () => PanierService.list()),
   );

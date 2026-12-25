@@ -33,7 +33,7 @@ export const paniers = new Elysia({ name: "paniers", prefix: "/paniersdeladour/p
         operationId: "listPaniers",
         summary: "List all paniers de saison",
         description:
-          "Returns all seasonal baskets currently available on panierdeladour.com. Each entry includes the basket name, price, and image. Responses are cached and include a `lastUpdated` timestamp indicating data freshness.",
+          "Returns all seasonal baskets currently available on panierdeladour.com. Each entry includes the basket name, price, and image. Baskets without a readable price are left out. Responses are cached and include a `lastUpdated` timestamp indicating data freshness.",
         tags: ["Paniers de l'Adour"],
       },
     },
@@ -60,7 +60,7 @@ export const paniers = new Elysia({ name: "paniers", prefix: "/paniersdeladour/p
         operationId: "getPanierById",
         summary: "Get panier detail by ID",
         description:
-          "Returns full details for a specific seasonal basket, including its description, weight, servings, and a composition table listing each product with its geographic origin. Returns 404 if no basket matches the given ID.",
+          "Returns full details for a specific seasonal basket, including its description, weight, servings, and a composition table listing each product with its geographic origin. Returns 404 if no listed basket matches the given ID.",
         tags: ["Paniers de l'Adour"],
       },
     },

@@ -36,8 +36,11 @@ describe("parseListingHtml", () => {
   });
 
   test("skips a basket whose price can't be read", () => {
-    const html = listingHtml.replace(/15,00/g, "Prix sur demande");
-    expect(parseListingHtml(html).map(({ id }) => id)).toEqual([2, 4]);
+    const unreadable = listingHtml.replace(/15,00/g, "Prix sur demande");
+    expect(parseListingHtml(unreadable).map(({ id }) => id)).toEqual([2, 4]);
+
+    const missing = listingHtml.replace('class="price"', "");
+    expect(parseListingHtml(missing).map(({ id }) => id)).toEqual([2, 4]);
   });
 
   test("rejects a page without baskets, such as a maintenance page", () => {

@@ -10,3 +10,8 @@ export function secondsUntilNextWednesday4am(): number {
   target.setUTCHours(4, 0, 0, 0);
   return Math.max(60, Math.floor((target.getTime() - now.getTime()) / 1000));
 }
+
+// An empty programme may only mean that the new one isn't published yet.
+export function programmeTtlSeconds(movies: readonly unknown[]): number {
+  return movies.length === 0 ? 300 : secondsUntilNextWednesday4am();
+}

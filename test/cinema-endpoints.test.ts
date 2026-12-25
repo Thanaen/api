@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 
 import { Cache } from "../src/cache";
 import { cinema } from "../src/modules/cinema";
 import { CinemaService } from "../src/modules/cinema/service";
+import moviesFixture from "./fixtures/cinema-movies.json";
+import scheduleFixture from "./fixtures/cinema-schedule.json";
 
 const handle = (path: string) =>
   cinema.handle(new Request(`http://localhost/moncine/movies${path}`));
@@ -39,14 +41,31 @@ describe("GET /moncine/movies", () => {
   });
 
   test("keeps an empty programme for five minutes only", async () => {
-    const spy = spyOn(globalThis, "fetch").mockResolvedValue(
-      Response.json({ P9022: { schedule: {} } }),
-    );
+    const spy = spyOn(globalThis, "fetch");
+    try {
+      spy.mockResolvedValueOnce(Response.json({ P9022: { schedule: {} } }));
+      const empty = await handle("/");
+      expect(empty.status).toBe(200);
+      expect(empty.headers.get("cache-control")).toBe("public, max-age=300");
+      expect((await empty.json()).data).toEqual([]);
+
+      setSystemTime(new Date(Date.now() + 301_000));
+      spy.mockResolvedValueOnce(Response.json(scheduleFixture));
+      spy.mockResolvedValueOnce(Response.json(moviesFixture));
+      expect((await (await handle("/")).json()).data).toHaveLength(moviesFixture.length);
+    } finally {
+      spy.mockRestore();
+      setSystemTime();
+    }
+  });
+
+  test("returns 502 when none of the scheduled movies come back", async () => {
+    const spy = spyOn(globalThis, "fetch");
+    spy.mockResolvedValueOnce(Response.json(scheduleFixture));
+    spy.mockResolvedValueOnce(Response.json([]));
     const res = await handle("/");
     spy.mockRestore();
-    expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
-    expect((await res.json()).data).toEqual([]);
+    expect(res.status).toBe(502);
   });
 
   test("returns 502 when service throws", async () => {

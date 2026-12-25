@@ -34,7 +34,7 @@ export function parseListingHtml(html: string): PanierSummary[] {
     const nameEl = el.querySelector(".product_name a");
     const name = nameEl?.text.trim() ?? "";
     const url = nameEl?.getAttribute("href") ?? "";
-    const priceText = el.querySelector(".price")?.text ?? "0";
+    const priceText = el.querySelector(".price")?.text ?? "";
     const price = parsePrice(priceText);
     const imageUrl = el.querySelector(".cover_image img")?.getAttribute("src") ?? "";
 
@@ -61,7 +61,9 @@ export function parseDetailHtml(html: string, id: number): Omit<PanierDetail, "i
   const root = parse(html);
 
   const name = root.querySelector('h1.h1[itemprop="name"]')?.text.trim() ?? "";
-  const price = Number(root.querySelector('span[itemprop="price"]')?.getAttribute("content") ?? 0);
+  const price = parsePrice(
+    root.querySelector('span[itemprop="price"]')?.getAttribute("content") ?? "",
+  );
   if (!name || !Number.isFinite(price)) throw new Error(`No basket found on the page of ${id}`);
 
   const descDiv = root.querySelector(`#product-description-short-${id}[itemprop="description"]`);

@@ -1,8 +1,8 @@
 import { Elysia, ElysiaStatus, t } from "elysia";
 
-import { secondsUntilNextWednesday4am } from "./cache";
+import { programmeTtlSeconds, secondsUntilNextWednesday4am } from "./cache";
 import { cinemaModels } from "./model";
-import { CinemaService, EMPTY_PROGRAMME_TTL_SECONDS } from "./service";
+import { CinemaService } from "./service";
 
 const errorResponse = t.Object(
   { message: t.String({ description: "Human-readable error message" }) },
@@ -33,7 +33,7 @@ export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
         operationId: "listCinemaMovies",
         summary: "List movies currently showing at Mon Ciné Anglet",
         description:
-          "Returns all movies currently showing at Mon Ciné Anglet cinema. Each entry includes the movie title, genres, poster, release date, and runtime. Responses are cached until the next Wednesday (French movie release day) and include a `lastUpdated` timestamp indicating data freshness.",
+          "Returns all movies currently showing at Mon Ciné Anglet cinema. Each entry includes the movie title, genres, poster, release date, and runtime. Responses are cached until the next Wednesday (French movie release day), or five minutes when the programme is empty, and include a `lastUpdated` timestamp indicating data freshness.",
         tags: ["Mon Ciné Anglet"],
       },
     },
@@ -41,7 +41,7 @@ export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
       try {
         const programme = await CinemaService.list();
         if (programme.data.length === 0) {
-          set.headers["cache-control"] = `public, max-age=${EMPTY_PROGRAMME_TTL_SECONDS}`;
+          set.headers["cache-control"] = `public, max-age=${programmeTtlSeconds(programme.data)}`;
         }
         return programme;
       } catch {
