@@ -7,23 +7,39 @@
 #
 # Exit codes (per Vercel docs):
 #   1 -> build proceeds
-#   0 -> build is skipped (no preview deployment, no Neon branch)
+#   0 -> build is skipped (no deployment, no Neon preview branch)
 #
-# We skip builds (and therefore avoid creating a Neon branch) when the
-# diff touches ONLY docs or the standalone api-client package, since those
-# cannot affect the deployed API.
+# The image is built only from the files that .dockerignore lets through, plus the
+# Dockerfile. A diff that touches none of them can't change the deployed API.
 
 set -euo pipefail
 
-# Compare against the previous commit on the same ref.
-if ! git diff --quiet HEAD^ HEAD -- \
-    ':(exclude)**/*.md' \
-    ':(exclude)packages/api-client/**' \
-    ':(exclude).github/**' \
-    ':(exclude)scripts/**'; then
-  echo "✅ Relevant changes detected — proceed with build."
+cd "$(dirname "$0")/.."
+
+mapfile -t image_inputs < <(sed -n 's/^!//p' .dockerignore)
+
+# Without this check, an empty list would only watch the three files below.
+if [ "${#image_inputs[@]}" -eq 0 ]; then
+  echo "✅ No image inputs found in .dockerignore — proceed with build."
   exit 1
 fi
 
-echo "🛑 Only docs / api-client / CI / scripts changed — skipping build."
-exit 0
+# Compare with the last successful deployment of this branch. The first push of a branch
+# has none, so only its last commit is checked.
+base="${VERCEL_GIT_PREVIOUS_SHA:-HEAD^}"
+
+# Redeploying the same commit is deliberate, for example to apply new variables.
+if [ "$base" = "$(git rev-parse HEAD)" ]; then
+  echo "✅ Redeploying the same commit — proceed with build."
+  exit 1
+fi
+
+# If git fails, for example because the clone is too shallow, build.
+if git diff --quiet "$base" HEAD -- \
+    Dockerfile .dockerignore vercel.json "${image_inputs[@]}"; then
+  echo "🛑 Nothing that goes into the image changed — skipping build."
+  exit 0
+fi
+
+echo "✅ Relevant changes detected — proceed with build."
+exit 1
