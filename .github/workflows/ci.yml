@@ -61,18 +61,6 @@ jobs:
 
   test-db:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -h 127.0.0.1"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 15
     env:
       # The proxy requires a localtest.me hostname; requests go to the fetch endpoint.
       DATABASE_URL: postgres://postgres:postgres@db.localtest.me:5432/postgres
@@ -80,17 +68,30 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
-      - run: bun install
 
+      # The job spends most of its time waiting for two image pulls, so both start before
+      # `bun install`. A `services:` container would be pulled before the first step.
+      #
       # @neondatabase/serverless sends its queries over HTTP, which Postgres
-      # doesn't understand. This image runs Neon's own proxy in front of it.
-      # The image's own TLS certificate expires on 2027-03-27, so each run generates one.
-      - name: Start the Neon HTTP proxy
+      # doesn't understand. The second image runs Neon's own proxy in front of it.
+      # That image's own TLS certificate expires on 2027-03-27, so each run generates one.
+      - name: Install dependencies and start Postgres and the Neon HTTP proxy
+        env:
+          PROXY_IMAGE: ghcr.io/timowilhelm/local-neon-http-proxy@sha256:cd2ae14edf2feafbc3330492de5c80506f77274c3bd013154cdef697bdeb768a
         run: |
+          docker run --detach --name postgres --publish 5432:5432 \
+            --env POSTGRES_PASSWORD=postgres postgres:17-alpine &
+          postgres=$!
+          docker pull --quiet "$PROXY_IMAGE" &
+          proxy=$!
+          bun install
+          wait "$postgres"
+          wait "$proxy"
+
+          timeout 30 bash -c 'until docker exec postgres pg_isready -h 127.0.0.1; do sleep 0.2; done'
           docker run --detach --name neon-proxy --network host \
             --env PG_CONNECTION_STRING=postgres://postgres:postgres@localhost:5432/postgres \
-            --entrypoint bash \
-            ghcr.io/timowilhelm/local-neon-http-proxy@sha256:cd2ae14edf2feafbc3330492de5c80506f77274c3bd013154cdef697bdeb768a \
+            --entrypoint bash "$PROXY_IMAGE" \
             -c 'openssl req -new -x509 -days 2 -nodes -out server.pem -keyout server.key -subj "/CN=*.localtest.me" -addext "subjectAltName=DNS:*.localtest.me" && exec ./start.sh'
           curl --silent --show-error --fail --output /dev/null \
             --retry 30 --retry-all-errors --retry-delay 1 \
@@ -101,7 +102,7 @@ jobs:
       - run: bun run db:migrate
       - run: bun run test:db
       - if: failure()
-        run: docker logs neon-proxy
+        run: docker logs postgres; docker logs neon-proxy
 
   migrate:
     if: github.event_name == 'push'
