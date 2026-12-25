@@ -118,8 +118,9 @@ Two safety nets guard against branch-limit exhaustion:
    Vercel preview branches and cancelled-CI edge cases. Can be run manually
    via `workflow_dispatch` with a `dry_run` option.
 2. **Vercel Ignored Build Step** — `scripts/vercel-ignore-build.sh` skips
-   preview builds (and therefore Neon branch creation) for changes that
-   only touch docs, `packages/api-client/**`, `.github/**`, or `scripts/**`.
+   builds (and therefore Neon branch creation for previews) for changes that
+   touch nothing in the image: only `Dockerfile`, `.dockerignore`, `vercel.json`
+   and the files that `.dockerignore` lets through (its `!` lines) trigger a build.
    Configure it in Vercel: _Settings → Git → Ignored Build Step → Run my own
    command_ → `bash scripts/vercel-ignore-build.sh`.
 
