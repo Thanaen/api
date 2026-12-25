@@ -20,7 +20,8 @@ describe("parsePrice", () => {
 
 describe("parseListingHtml", () => {
   test("returns each product once, in page order", () => {
-    const paniers = parseListingHtml(listingHtml);
+    const { paniers, complete } = parseListingHtml(listingHtml);
+    expect(complete).toBe(true);
     expect(paniers.map(({ id, price }) => [id, price])).toEqual([
       [3, 15],
       [2, 20],
@@ -37,10 +38,12 @@ describe("parseListingHtml", () => {
 
   test("skips a basket whose price can't be read", () => {
     const unreadable = listingHtml.replace(/15,00/g, "Prix sur demande");
-    expect(parseListingHtml(unreadable).map(({ id }) => id)).toEqual([2, 4]);
+    const { paniers, complete } = parseListingHtml(unreadable);
+    expect(paniers.map(({ id }) => id)).toEqual([2, 4]);
+    expect(complete).toBe(false);
 
     const missing = listingHtml.replace('class="price"', "");
-    expect(parseListingHtml(missing).map(({ id }) => id)).toEqual([2, 4]);
+    expect(parseListingHtml(missing).paniers.map(({ id }) => id)).toEqual([2, 4]);
   });
 
   test("rejects a page without baskets, such as a maintenance page", () => {

@@ -10,6 +10,3 @@ export function secondsUntilNextWednesday4am(): number {
   target.setUTCHours(4, 0, 0, 0);
   return Math.max(60, Math.floor((target.getTime() - now.getTime()) / 1000));
 }
-
-// An empty or partial programme may only mean that the new one isn't fully published yet.
-export const INCOMPLETE_PROGRAMME_TTL_SECONDS = 300;

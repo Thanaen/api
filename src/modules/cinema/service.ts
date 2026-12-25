@@ -1,11 +1,11 @@
-import { cached, type TimestampedResult } from "../../cache";
+import { cached, INCOMPLETE_TTL_MS, type TimestampedResult } from "../../cache";
 import { trackedFetch } from "../../telemetry";
-import { INCOMPLETE_PROGRAMME_TTL_SECONDS, secondsUntilNextWednesday4am } from "./cache";
+import { secondsUntilNextWednesday4am } from "./cache";
 import type { Movie } from "./model";
 
 const BASE_URL = "https://www.moncine-anglet.com";
 const THEATER = { id: "P9022", timeZone: "Europe/Paris" };
-const LISTING_CACHE_KEY = "cinema:list";
+export const LISTING_CACHE_KEY = "cinema:list";
 const FETCH_TIMEOUT = 10_000;
 const SOURCE = "moncine";
 
@@ -109,8 +109,10 @@ async function loadProgramme(): Promise<{ data: Movie[]; ttlMs: number }> {
   }
 
   const complete = ids.length > 0 && movies.length >= ids.length;
-  const ttlSeconds = complete ? secondsUntilNextWednesday4am() : INCOMPLETE_PROGRAMME_TTL_SECONDS;
-  return { data: movies.map(mapToMovie), ttlMs: ttlSeconds * 1000 };
+  return {
+    data: movies.map(mapToMovie),
+    ttlMs: complete ? secondsUntilNextWednesday4am() * 1000 : INCOMPLETE_TTL_MS,
+  };
 }
 
 export abstract class CinemaService {

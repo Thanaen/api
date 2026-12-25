@@ -1,8 +1,8 @@
-import { Elysia, ElysiaStatus, t } from "elysia";
+import { Elysia, t } from "elysia";
 
-import { secondsUntilNextSaturday1am } from "./cache";
+import { Cache } from "../../cache";
 import { panierModels } from "./model";
-import { PanierService } from "./service";
+import { detailCacheKey, LISTING_CACHE_KEY, PanierService } from "./service";
 
 const errorResponse = t.Object(
   { message: t.String({ description: "Human-readable error message" }) },
@@ -11,16 +11,9 @@ const errorResponse = t.Object(
 
 export const paniers = new Elysia({ name: "paniers", prefix: "/paniersdeladour/paniers" })
   .use(panierModels)
-  .onAfterHandle(({ set, responseValue }) => {
-    const statusCode =
-      responseValue instanceof ElysiaStatus ? responseValue.status : (set.status ?? 200);
-    if (statusCode === 200) {
-      const sMaxAge = secondsUntilNextSaturday1am();
-      set.headers["cache-control"] =
-        `public, max-age=300, s-maxage=${sMaxAge}, stale-while-revalidate=3600`;
-    } else {
-      set.headers["cache-control"] = "no-store";
-    }
+  // Successful handlers set their own value.
+  .onAfterHandle(({ set }) => {
+    set.headers["cache-control"] ??= "no-store";
   })
   .get(
     "/",
@@ -37,9 +30,11 @@ export const paniers = new Elysia({ name: "paniers", prefix: "/paniersdeladour/p
         tags: ["Paniers de l'Adour"],
       },
     },
-    async ({ status }) => {
+    async ({ set, status }) => {
       try {
-        return await PanierService.list();
+        const listing = await PanierService.list();
+        set.headers["cache-control"] = Cache.httpHeader(LISTING_CACHE_KEY);
+        return listing;
       } catch {
         return status(502, { message: "Failed to fetch upstream data" });
       }
@@ -64,10 +59,11 @@ export const paniers = new Elysia({ name: "paniers", prefix: "/paniersdeladour/p
         tags: ["Paniers de l'Adour"],
       },
     },
-    async ({ params: { id }, status }) => {
+    async ({ params: { id }, set, status }) => {
       try {
         const result = await PanierService.detail(id);
         if (!result) return status(404, { message: "Panier not found" });
+        set.headers["cache-control"] = Cache.httpHeader(detailCacheKey(id));
         return result;
       } catch {
         return status(502, { message: "Failed to fetch upstream data" });

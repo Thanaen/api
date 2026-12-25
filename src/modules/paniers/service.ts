@@ -1,13 +1,14 @@
 import { parse } from "node-html-parser";
 
-import { cached, type TimestampedResult } from "../../cache";
+import { cached, INCOMPLETE_TTL_MS, type TimestampedResult } from "../../cache";
 import { track, trackedFetch } from "../../telemetry";
 import { secondsUntilNextSaturday1am } from "./cache";
 import type { CompositionItem, PanierDetail, PanierSummary } from "./model";
 
 const BASE_URL = "https://www.panierdeladour.com";
 const LISTING_PATH = "/5-les-paniers-de-saison";
-const LISTING_CACHE_KEY = "paniers:list";
+export const LISTING_CACHE_KEY = "paniers:list";
+export const detailCacheKey = (id: number) => `paniers:detail:${id}`;
 const FETCH_TIMEOUT = 10_000;
 const SOURCE = "panierdeladour";
 
@@ -21,7 +22,7 @@ async function fetchPage(url: string): Promise<string> {
   return await response.text();
 }
 
-export function parseListingHtml(html: string): PanierSummary[] {
+export function parseListingHtml(html: string): { paniers: PanierSummary[]; complete: boolean } {
   const root = parse(html);
   const seen = new Set<number>();
   const paniers: PanierSummary[] = [];
@@ -54,7 +55,7 @@ export function parseListingHtml(html: string): PanierSummary[] {
   }
 
   if (paniers.length === 0) throw new Error("No basket found on the listing page");
-  return paniers;
+  return { paniers, complete: paniers.length === seen.size };
 }
 
 export function parseDetailHtml(html: string, id: number): Omit<PanierDetail, "id"> {
@@ -100,14 +101,14 @@ export function parseDetailHtml(html: string, id: number): Omit<PanierDetail, "i
   };
 }
 
-const ttlMs = () => secondsUntilNextSaturday1am() * 1000;
+const untilNextResetMs = () => secondsUntilNextSaturday1am() * 1000;
 
 export abstract class PanierService {
   static list(): Promise<TimestampedResult<PanierSummary[]>> {
-    return cached(LISTING_CACHE_KEY, async () => ({
-      data: parseListingHtml(await fetchPage(BASE_URL + LISTING_PATH)),
-      ttlMs: ttlMs(),
-    }));
+    return cached(LISTING_CACHE_KEY, async () => {
+      const { paniers, complete } = parseListingHtml(await fetchPage(BASE_URL + LISTING_PATH));
+      return { data: paniers, ttlMs: complete ? untilNextResetMs() : INCOMPLETE_TTL_MS };
+    });
   }
 
   static async detail(id: number): Promise<TimestampedResult<PanierDetail> | null> {
@@ -115,9 +116,9 @@ export abstract class PanierService {
     const panier = paniers.find((p) => p.id === id);
     if (!panier) return null;
 
-    return cached(`paniers:detail:${id}`, async () => ({
+    return cached(detailCacheKey(id), async () => ({
       data: { id, ...parseDetailHtml(await fetchPage(panier.url), id) },
-      ttlMs: ttlMs(),
+      ttlMs: untilNextResetMs(),
     }));
   }
 }

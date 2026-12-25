@@ -46,7 +46,7 @@ describe("GET /moncine/movies", () => {
       spy.mockResolvedValueOnce(Response.json({ P9022: { schedule: {} } }));
       const empty = await handle("/");
       expect(empty.status).toBe(200);
-      expect(empty.headers.get("cache-control")).toBe("public, max-age=300");
+      expect(empty.headers.get("cache-control")).toMatch(/s-maxage=(300|299),/);
       expect((await empty.json()).data).toEqual([]);
 
       setSystemTime(new Date(Date.now() + 301_000));
@@ -66,6 +66,7 @@ describe("GET /moncine/movies", () => {
       spy.mockResolvedValueOnce(Response.json(scheduleFixture));
       spy.mockResolvedValueOnce(Response.json([{ ...missing, id: "327878" }]));
       expect((await handle(`/${missing.id}`)).status).toBe(404);
+      expect((await handle("/")).headers.get("cache-control")).toMatch(/s-maxage=(300|299),/);
 
       setSystemTime(new Date(Date.now() + 301_000));
       spy.mockResolvedValueOnce(Response.json(scheduleFixture));
