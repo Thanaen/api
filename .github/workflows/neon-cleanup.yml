@@ -30,7 +30,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
       BRANCHES_URL: https://console.neon.tech/api/v2/projects/${{ secrets.NEON_PROJECT_ID }}/branches
-      DRY_RUN: ${{ inputs.dry_run || false }}
+      DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - name: Delete the preview branches of finished pull requests
         run: |
