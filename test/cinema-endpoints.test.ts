@@ -30,18 +30,12 @@ describe("GET /moncine/movies", () => {
     Cache.set("cinema:list", [mockMovie], 60_000);
     const res = await handle("/");
     expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toMatch(
+      /^public, max-age=300, s-maxage=\d+, stale-while-revalidate=3600$/,
+    );
 
     const body = await res.json();
-    expect(body).toHaveProperty("lastUpdated");
-    expect(body).toHaveProperty("data");
-    expect(Array.isArray(body.data)).toBe(true);
-    expect(body.data).toHaveLength(1);
-
-    const movie = body.data[0];
-    expect(movie.id).toBe("317669");
-    expect(movie.title).toBe("Marsupilami");
-    expect(movie.genres).toBe("Comédie, Aventure, Famille");
-    expect(typeof movie.runtime).toBe("number");
+    expect(body).toEqual({ data: [mockMovie], lastUpdated: expect.any(String) });
   });
 
   test("returns 502 when service throws", async () => {
@@ -51,6 +45,7 @@ describe("GET /moncine/movies", () => {
     const res = await handle("/");
     spy.mockRestore();
     expect(res.status).toBe(502);
+    expect(res.headers.get("cache-control")).toBe("no-store");
 
     const data = await res.json();
     expect(data.message).toBe("Failed to fetch upstream data");
@@ -62,15 +57,12 @@ describe("GET /moncine/movies/:id", () => {
     Cache.set("cinema:detail:317669", mockMovie, 60_000);
     const res = await handle("/317669");
     expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toMatch(
+      /^public, max-age=300, s-maxage=\d+, stale-while-revalidate=3600$/,
+    );
 
     const body = await res.json();
-    expect(body).toHaveProperty("lastUpdated");
-    expect(body).toHaveProperty("data");
-    expect(body.data.id).toBe("317669");
-    expect(body.data.title).toBe("Marsupilami");
-    expect(body.data.production).toBe("Pathé Films");
-    expect(Array.isArray(body.data.casting)).toBe(true);
-    expect(body.data.synopsis).toBeTruthy();
+    expect(body).toEqual({ data: mockMovie, lastUpdated: expect.any(String) });
   });
 
   test("returns 404 for unknown ID", async () => {
@@ -78,6 +70,7 @@ describe("GET /moncine/movies/:id", () => {
     const res = await handle("/999999");
     spy.mockRestore();
     expect(res.status).toBe(404);
+    expect(res.headers.get("cache-control")).toBe("no-store");
 
     const data = await res.json();
     expect(data.message).toBe("Movie not found");
@@ -90,37 +83,9 @@ describe("GET /moncine/movies/:id", () => {
     const res = await handle("/317669");
     spy.mockRestore();
     expect(res.status).toBe(502);
+    expect(res.headers.get("cache-control")).toBe("no-store");
 
     const data = await res.json();
     expect(data.message).toBe("Failed to fetch upstream data");
-  });
-});
-
-describe("cache-control headers", () => {
-  test("200 response sets a public cache-control header", async () => {
-    Cache.set("cinema:list", [mockMovie], 60_000);
-    const res = await handle("/");
-    expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toMatch(
-      /^public, max-age=300, s-maxage=\d+, stale-while-revalidate=3600$/,
-    );
-  });
-
-  test("404 response sets cache-control: no-store", async () => {
-    const spy = spyOn(CinemaService, "detail").mockImplementation(() => Promise.resolve(null));
-    const res = await handle("/999999");
-    spy.mockRestore();
-    expect(res.status).toBe(404);
-    expect(res.headers.get("cache-control")).toBe("no-store");
-  });
-
-  test("502 response sets cache-control: no-store", async () => {
-    const spy = spyOn(CinemaService, "list").mockImplementation(() =>
-      Promise.reject(new Error("upstream down")),
-    );
-    const res = await handle("/");
-    spy.mockRestore();
-    expect(res.status).toBe(502);
-    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 });

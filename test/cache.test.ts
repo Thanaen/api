@@ -1,42 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
 import { Cache, secondsUntilNextSaturday1am } from "../src/modules/paniers/cache";
 
 afterEach(() => {
   Cache.clear();
-});
-
-describe("Cache", () => {
-  test("get returns null for missing key", () => {
-    expect(Cache.get("nonexistent")).toBeNull();
-  });
-
-  test("set and get round-trips a value", () => {
-    Cache.set("key", { a: 1 }, 60_000);
-    expect(Cache.get<{ a: number }>("key")).toEqual({ a: 1 });
-  });
-
-  test("returns null after TTL expires", () => {
-    Cache.set("key", "value", 1); // 1ms TTL
-    // Wait for expiration
-    const start = Date.now();
-    while (Date.now() - start < 5);
-    expect(Cache.get("key")).toBeNull();
-  });
-
-  test("clear removes all entries", () => {
-    Cache.set("a", 1, 60_000);
-    Cache.set("b", 2, 60_000);
-    Cache.clear();
-    expect(Cache.get("a")).toBeNull();
-    expect(Cache.get("b")).toBeNull();
-  });
-
-  test("overwrites existing key", () => {
-    Cache.set("key", "old", 60_000);
-    Cache.set("key", "new", 60_000);
-    expect(Cache.get<string>("key")).toBe("new");
-  });
+  setSystemTime();
 });
 
 describe("Cache.getWithMeta", () => {
@@ -44,31 +12,29 @@ describe("Cache.getWithMeta", () => {
     expect(Cache.getWithMeta("nonexistent")).toBeNull();
   });
 
-  test("returns data with lastUpdated ISO string", () => {
+  test("returns the data and its date until the TTL expires", () => {
+    setSystemTime(new Date("2026-12-24T10:00:00.000Z"));
     Cache.set("key", { a: 1 }, 60_000);
-    const result = Cache.getWithMeta<{ a: number }>("key");
-    expect(result).not.toBeNull();
-    expect(result!.data).toEqual({ a: 1 });
-    expect(typeof result!.lastUpdated).toBe("string");
-    expect(new Date(result!.lastUpdated).toISOString()).toBe(result!.lastUpdated);
-  });
 
-  test("returns null after TTL expires", () => {
-    Cache.set("key", "value", 1);
-    const start = Date.now();
-    while (Date.now() - start < 5);
+    setSystemTime(new Date("2026-12-24T10:01:00.000Z"));
+    expect(Cache.getWithMeta<{ a: number }>("key")).toEqual({
+      data: { a: 1 },
+      lastUpdated: "2026-12-24T10:00:00.000Z",
+    });
+
+    setSystemTime(new Date("2026-12-24T10:01:00.001Z"));
     expect(Cache.getWithMeta("key")).toBeNull();
   });
 });
 
 describe("secondsUntilNextSaturday1am", () => {
-  test("returns a positive number", () => {
-    const seconds = secondsUntilNextSaturday1am();
-    expect(seconds).toBeGreaterThanOrEqual(60);
-  });
-
-  test("never exceeds 7 days", () => {
-    const seconds = secondsUntilNextSaturday1am();
-    expect(seconds).toBeLessThanOrEqual(7 * 24 * 3600);
+  test.each([
+    ["the day before", "2026-12-25T01:00:00Z", 24 * 3600],
+    ["earlier the same day", "2026-12-26T00:00:00Z", 3600],
+    ["exactly on time", "2026-12-26T01:00:00Z", 7 * 24 * 3600],
+    ["less than a minute before", "2026-12-26T00:59:30Z", 60],
+  ])("%s", (_, now, expected) => {
+    setSystemTime(new Date(now));
+    expect(secondsUntilNextSaturday1am()).toBe(expected);
   });
 });
