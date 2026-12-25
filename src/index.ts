@@ -17,11 +17,13 @@ const app = new Elysia({ name: "api", abortSignal: false })
   .onRequest(({ request }) => {
     requestStartedAt.set(request, Date.now());
   })
-  .onAfterResponse(async ({ request, set, route }) => {
+  .onAfterResponse(async ({ request, responseValue, set, route }) => {
     const url = new URL(request.url);
     const pathname = url.pathname;
     const ip = clientIp(request);
-    const statusCode = typeof set.status === "number" ? set.status : 200;
+    // Handlers that return a `Response`, such as MCP and redirects, don't update `set`.
+    const statusCode =
+      responseValue instanceof Response ? responseValue.status : (set.status ?? 200);
     const startedAt = requestStartedAt.get(request);
 
     track(
