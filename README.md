@@ -102,21 +102,19 @@ image.
 
 GitHub Actions secrets used by the other jobs:
 
-| Secret              | Purpose                                                                            |
-| ------------------- | ---------------------------------------------------------------------------------- |
-| `DATABASE_URL`      | Production connection string — used only by the `migrate` job on pushes to master. |
-| `NEON_API_KEY`      | Neon API key — used by the cleanup workflow.                                       |
-| `NEON_PROJECT_ID`   | Neon project ID — used by the cleanup workflow.                                    |
-| `NEON_CI_BRANCH_ID` | ID of the former `ci-tests` branch, which the cleanup workflow still preserves.    |
+| Secret            | Purpose                                                                            |
+| ----------------- | ---------------------------------------------------------------------------------- |
+| `DATABASE_URL`    | Production connection string — used only by the `migrate` job on pushes to master. |
+| `NEON_API_KEY`    | Neon API key — used by the cleanup workflow.                                       |
+| `NEON_PROJECT_ID` | Neon project ID — used by the cleanup workflow.                                    |
 
 ### Neon branch hygiene
 
 Two safety nets guard against branch-limit exhaustion:
 
-1. **`.github/workflows/neon-cleanup.yml`** — daily cron that deletes any
-   non-primary, non-`ci-tests` Neon branch older than 24h. Covers orphaned
-   Vercel preview branches and cancelled-CI edge cases. Can be run manually
-   via `workflow_dispatch` with a `dry_run` option.
+1. **`.github/workflows/neon-cleanup.yml`** — after each push to master,
+   deletes the Neon `preview/…` branches whose pull requests are all merged or
+   closed. Can be run manually via `workflow_dispatch` with a `dry_run` option.
 2. **Vercel Ignored Build Step** — `scripts/vercel-ignore-build.sh` skips
    builds (and therefore Neon branch creation for previews) for changes that
    touch nothing in the image: only `Dockerfile`, `.dockerignore`, `vercel.json`

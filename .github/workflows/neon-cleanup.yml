@@ -1,74 +1,74 @@
-name: Neon stale branch cleanup
+name: Neon preview branch cleanup
 
-# Safety net against Neon branch bloat. Deletes non-primary, non-protected
-# branches older than STALE_HOURS hours. Catches:
-#   - Vercel preview branches that outlived their deployment
-#   - Orphaned CI branches from cancelled runs (pre-shared-branch era or edge cases)
-# The long-lived ci-tests branch (NEON_CI_BRANCH_ID) is always preserved.
+# Vercel creates a Neon branch named preview/<git branch> for each preview deployment.
+# Neon limits the number of branches, and previews stop deploying once it is reached.
+# This deletes the preview branches whose pull requests are all merged or closed, unless
+# the git branch has new commits since.
+#
+# It runs on pushes rather than on a schedule: GitHub disables scheduled workflows after
+# 60 days without activity in the repository.
 
 on:
-  schedule:
-    - cron: "0 3 * * *" # daily at 03:00 UTC
+  push:
+    branches: [master]
   workflow_dispatch:
     inputs:
-      stale_hours:
-        description: "Delete branches older than this many hours"
-        required: false
-        default: "24"
       dry_run:
-        description: "If true, only log what would be deleted"
-        required: false
-        default: "false"
+        description: "Only list what would be deleted"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency: neon-cleanup
 
 jobs:
   purge:
     runs-on: ubuntu-latest
     env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
-      NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
-      NEON_CI_BRANCH_ID: ${{ secrets.NEON_CI_BRANCH_ID }}
-      STALE_HOURS: ${{ github.event.inputs.stale_hours || '24' }}
-      DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+      BRANCHES_URL: https://console.neon.tech/api/v2/projects/${{ secrets.NEON_PROJECT_ID }}/branches
+      DRY_RUN: ${{ inputs.dry_run }}
     steps:
-      - name: Delete stale branches
+      - name: Delete the preview branches of finished pull requests
         run: |
           set -euo pipefail
 
-          cutoff_epoch=$(( $(date -u +%s) - STALE_HOURS * 3600 ))
-          echo "Cutoff: branches created before $(date -u -d @$cutoff_epoch --iso-8601=seconds) will be deleted"
-          echo "Preserving primary branch and ci-tests branch ($NEON_CI_BRANCH_ID)"
+          # A git branch that moved on after its pull request may still be in use.
+          tips=$(gh api "repos/$GH_REPO/branches?per_page=100" --paginate \
+            --jq '.[] | {(.name): .commit.sha}' | jq -s 'add')
+          finished=$(gh pr list --state all --limit 1000 \
+            --json headRefName,headRefOid,state,isCrossRepository \
+            | jq --argjson tips "$tips" '
+              map(select(.isCrossRepository | not))
+              | group_by(.headRefName)
+              | map(
+                  select(all(.state != "OPEN"))
+                  | $tips[.[0].headRefName] as $tip
+                  | select($tip == null or any(.headRefOid == $tip))
+                  | "preview/" + .[0].headRefName
+                )
+            ')
 
-          branches_json=$(curl -sSf \
-            -H "Authorization: Bearer $NEON_API_KEY" \
-            "https://console.neon.tech/api/v2/projects/$NEON_PROJECT_ID/branches")
-
-          # Build list of {id, name, created_at, primary}
-          # Delete where: not primary, not NEON_CI_BRANCH_ID, created_at < cutoff
-          to_delete=$(echo "$branches_json" | jq -r --arg ci "$NEON_CI_BRANCH_ID" --argjson cutoff "$cutoff_epoch" '
+          branches=$(curl -sSf -H "Authorization: Bearer $NEON_API_KEY" "$BRANCHES_URL")
+          stale=$(jq -r --argjson finished "$finished" '
             .branches[]
-            | select((.primary // false) | not)
-            | select(.id != $ci)
-            | select((.created_at | fromdateiso8601) < $cutoff)
-            | "\(.id)\t\(.name)\t\(.created_at)"
-          ')
+            | select(.name | IN($finished[]))
+            | select((.default or .primary or .protected) | not)
+            | "\(.id)\t\(.name)"
+          ' <<< "$branches")
 
-          if [ -z "$to_delete" ]; then
-            echo "No stale branches to delete."
-            exit 0
-          fi
+          echo "Preview branches to delete:"
+          echo "${stale:-none}"
+          if [ -z "$stale" ] || [ "$DRY_RUN" = "true" ]; then exit 0; fi
 
-          echo "Stale branches:"
-          echo "$to_delete"
-
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "Dry run — skipping delete."
-            exit 0
-          fi
-
-          echo "$to_delete" | while IFS=$'\t' read -r id name created; do
-            echo "Deleting $id ($name, created $created)"
-            curl -sSf -X DELETE \
-              -H "Authorization: Bearer $NEON_API_KEY" \
-              "https://console.neon.tech/api/v2/projects/$NEON_PROJECT_ID/branches/$id" \
-              > /dev/null || echo "Failed to delete $id (may already be gone)"
-          done
+          failed=0
+          while IFS=$'\t' read -r id name; do
+            curl -sSf -X DELETE -H "Authorization: Bearer $NEON_API_KEY" "$BRANCHES_URL/$id" > /dev/null \
+              || { echo "::error::Could not delete $name"; failed=1; }
+          done <<< "$stale"
+          exit "$failed"
