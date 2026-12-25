@@ -37,7 +37,8 @@ export class ThanaenApiClient {
 
   constructor(options: ThanaenApiClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
-    this.fetchFn = options.fetch ?? globalThis.fetch;
+    // Browsers reject a `fetch` that is called as a method of another object.
+    this.fetchFn = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.headers = {
       Accept: "application/json",
       "User-Agent": `@thanaen/api-client/${CLIENT_VERSION} (built-for-api/${BUILT_FOR_API_VERSION})`,

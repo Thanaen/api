@@ -83,20 +83,26 @@ function malformedOriginResponse(request: Request): Response | undefined {
   );
 }
 
+// Elysia's `.headers()` would add these to every route of the app, not only to MCP.
+const corsHeaders = {
+  "access-control-allow-methods": "POST, OPTIONS",
+  "access-control-allow-headers": "Content-Type, mcp-protocol-version, mcp-method, mcp-name",
+  "access-control-expose-headers": "mcp-protocol-version",
+  vary: "Origin",
+};
+
 async function handleWithValidatedOrigin(
   request: Request,
   handler: () => Response | Promise<Response>,
 ): Promise<Response> {
   const rejected =
     malformedOriginResponse(request) ?? originValidationResponse(request, allowedOriginHostnames);
-  if (rejected) return rejected;
-
-  const response = await handler();
-  const origin = request.headers.get("origin");
-  if (origin === null) return response;
+  const response = rejected ?? (await handler());
 
   const headers = new Headers(response.headers);
-  headers.set("access-control-allow-origin", origin);
+  for (const [name, value] of Object.entries(corsHeaders)) headers.set(name, value);
+  const origin = request.headers.get("origin");
+  if (origin !== null && !rejected) headers.set("access-control-allow-origin", origin);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -105,12 +111,6 @@ async function handleWithValidatedOrigin(
 }
 
 export const mcp = new Elysia({ name: "mcp", prefix: "/mcp" })
-  .headers({
-    "access-control-allow-methods": "POST, OPTIONS",
-    "access-control-allow-headers": "Content-Type, mcp-protocol-version, mcp-method, mcp-name",
-    "access-control-expose-headers": "mcp-protocol-version",
-    vary: "Origin",
-  })
   // The MCP handler reads the raw body itself, so Elysia must not consume it first.
   .guard({ parse: "none" })
   .options("/", { detail: { hide: true } }, ({ request }) =>

@@ -14,8 +14,19 @@ const requestStartedAt = new WeakMap<Request, number>();
 // With `abortSignal`, Elysia skips the remaining hooks when a client disconnects, so
 // abandoned requests would be missing from telemetry.
 const app = new Elysia({ name: "api", abortSignal: false })
-  .onRequest(({ request }) => {
+  .onRequest(({ request, set }) => {
     requestStartedAt.set(request, Date.now());
+
+    // The REST API is public and has no credentials, so any website may read it.
+    // MCP validates origins itself.
+    if (new URL(request.url).pathname.startsWith("/mcp")) return;
+    set.headers["access-control-allow-origin"] = "*";
+    if (request.method === "OPTIONS") {
+      set.headers["access-control-allow-methods"] = "GET, HEAD, OPTIONS";
+      set.headers["access-control-allow-headers"] = "*";
+      set.headers["access-control-max-age"] = "86400";
+      return new Response(null, { status: 204 });
+    }
   })
   .onAfterResponse(async ({ request, set, route }) => {
     const url = new URL(request.url);
