@@ -126,7 +126,5 @@ export async function withMcpTelemetry<T>(
       content: [{ type: "text", text: "Failed to fetch upstream data" }],
       isError: true,
     };
-  } finally {
-    await flush();
   }
 }
