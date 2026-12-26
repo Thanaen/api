@@ -25,6 +25,8 @@ const movie = await client.cinema.movies.get("317669");
 console.log(movie.data.title);
 ```
 
+The client also works in browsers: the API accepts requests from any website.
+
 ## Error handling
 
 ```ts

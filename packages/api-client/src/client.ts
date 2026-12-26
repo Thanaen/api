@@ -48,7 +48,9 @@ export class ThanaenApiClient {
 
   private async request<T>(path: string): Promise<T> {
     const url = `${this.baseUrl}${path}`;
-    const response = await this.fetchFn(url, { method: "GET", headers: this.headers });
+    // Browsers reject a `fetch` that is called as a method of another object.
+    const { fetchFn } = this;
+    const response = await fetchFn(url, { method: "GET", headers: this.headers });
 
     if (response.ok) {
       return (await response.json()) as T;

@@ -168,3 +168,21 @@ test("other non-2xx throws ThanaenApiError with fallback message", async () => {
     expect((err as Error).message).toContain("500");
   }
 });
+
+test("fetch is called as a plain function, as browsers require", async () => {
+  const original = globalThis.fetch;
+  let calledAsMethod: boolean | undefined;
+  function strictFetch(this: unknown) {
+    calledAsMethod = this instanceof ThanaenApiClient;
+    return Promise.resolve(jsonResponse(200, { data: [], lastUpdated: "x" }));
+  }
+  globalThis.fetch = Object.assign(strictFetch, { preconnect: original.preconnect });
+  try {
+    await new ThanaenApiClient().paniers.list();
+    expect(calledAsMethod).toBe(false);
+    await new ThanaenApiClient({ fetch: strictFetch }).paniers.list();
+    expect(calledAsMethod).toBe(false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

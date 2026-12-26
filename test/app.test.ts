@@ -43,6 +43,17 @@ describe("app", () => {
     });
   });
 
+  test("lets any website read the REST API", async () => {
+    const preflight = await request("/moncine/movies/", { method: "OPTIONS" });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+    expect(preflight.headers.get("access-control-allow-headers")).toBe("*");
+
+    const response = await request("/openapi/json");
+    expect(response.headers.get("access-control-allow-origin")).toBe("*");
+    expect(response.headers.get("vary")).toBeNull();
+  });
+
   test("documents exactly the public operations", async () => {
     const response = await request("/openapi/json");
     const document = await response.json();
