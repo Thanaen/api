@@ -1,5 +1,3 @@
-export { Cache } from "../../cache";
-
 export function secondsUntilNextWednesday4am(): number {
   const now = new Date();
   const dayOfWeek = now.getUTCDay(); // 0=Sun, 3=Wed

@@ -1,8 +1,8 @@
-import { Elysia, ElysiaStatus, t } from "elysia";
+import { Elysia, t } from "elysia";
 
-import { secondsUntilNextWednesday4am } from "./cache";
+import { Cache } from "../../cache";
 import { cinemaModels } from "./model";
-import { CinemaService } from "./service";
+import { CinemaService, LISTING_CACHE_KEY } from "./service";
 
 const errorResponse = t.Object(
   { message: t.String({ description: "Human-readable error message" }) },
@@ -11,16 +11,9 @@ const errorResponse = t.Object(
 
 export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
   .use(cinemaModels)
-  .onAfterHandle(({ set, responseValue }) => {
-    const statusCode =
-      responseValue instanceof ElysiaStatus ? responseValue.status : (set.status ?? 200);
-    if (statusCode === 200) {
-      const sMaxAge = secondsUntilNextWednesday4am();
-      set.headers["cache-control"] =
-        `public, max-age=300, s-maxage=${sMaxAge}, stale-while-revalidate=3600`;
-    } else {
-      set.headers["cache-control"] = "no-store";
-    }
+  // Successful handlers set their own value.
+  .onAfterHandle(({ set }) => {
+    set.headers["cache-control"] ??= "no-store";
   })
   .get(
     "/",
@@ -33,13 +26,15 @@ export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
         operationId: "listCinemaMovies",
         summary: "List movies currently showing at Mon Ciné Anglet",
         description:
-          "Returns all movies currently showing at Mon Ciné Anglet cinema. Each entry includes the movie title, genres, poster, release date, and runtime. Responses are cached until the next Wednesday (French movie release day) and include a `lastUpdated` timestamp indicating data freshness.",
+          "Returns all movies currently showing at Mon Ciné Anglet cinema. Each entry includes the movie title, genres, poster, release date, and runtime. Responses are cached until the next Wednesday (French movie release day), or five minutes when the programme is empty or incomplete, and include a `lastUpdated` timestamp indicating data freshness.",
         tags: ["Mon Ciné Anglet"],
       },
     },
-    async ({ status }) => {
+    async ({ set, status }) => {
       try {
-        return await CinemaService.list();
+        const programme = await CinemaService.list();
+        set.headers["cache-control"] = Cache.httpHeader(LISTING_CACHE_KEY);
+        return programme;
       } catch {
         return status(502, { message: "Failed to fetch upstream data" });
       }
@@ -60,14 +55,15 @@ export const cinema = new Elysia({ name: "cinema", prefix: "/moncine/movies" })
         operationId: "getCinemaMovieById",
         summary: "Get movie detail by ID",
         description:
-          "Returns full details for a specific movie currently showing at Mon Ciné Anglet, including synopsis, casting, direction, and production studio. Returns 404 if no movie matches the given ID.",
+          "Returns full details for a specific movie currently showing at Mon Ciné Anglet, including synopsis, casting, direction, and production studio. Returns 404 if no movie in the current programme matches the given ID.",
         tags: ["Mon Ciné Anglet"],
       },
     },
-    async ({ params: { id }, status }) => {
+    async ({ params: { id }, set, status }) => {
       try {
         const result = await CinemaService.detail(id);
         if (!result) return status(404, { message: "Movie not found" });
+        set.headers["cache-control"] = Cache.httpHeader(LISTING_CACHE_KEY);
         return result;
       } catch {
         return status(502, { message: "Failed to fetch upstream data" });

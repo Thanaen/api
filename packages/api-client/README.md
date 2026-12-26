@@ -34,7 +34,7 @@ try {
   await client.paniers.get(999999);
 } catch (err) {
   if (err instanceof NotFoundError) {
-    // resource does not exist
+    // unknown ID, or a movie that is not in the current programme
   } else if (err instanceof UpstreamError) {
     // the API failed to fetch upstream data (502)
   }

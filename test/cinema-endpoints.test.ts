@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 
+import { Cache } from "../src/cache";
 import { cinema } from "../src/modules/cinema";
-import { Cache } from "../src/modules/cinema/cache";
 import { CinemaService } from "../src/modules/cinema/service";
+import moviesFixture from "./fixtures/cinema-movies.json";
+import scheduleFixture from "./fixtures/cinema-schedule.json";
 
 const handle = (path: string) =>
   cinema.handle(new Request(`http://localhost/moncine/movies${path}`));
@@ -38,6 +40,53 @@ describe("GET /moncine/movies", () => {
     expect(body).toEqual({ data: [mockMovie], lastUpdated: expect.any(String) });
   });
 
+  test("keeps an empty programme for five minutes only", async () => {
+    const spy = spyOn(globalThis, "fetch");
+    try {
+      spy.mockResolvedValueOnce(Response.json({ P9022: { schedule: {} } }));
+      const empty = await handle("/");
+      expect(empty.status).toBe(200);
+      expect(empty.headers.get("cache-control")).toMatch(/s-maxage=(300|299),/);
+      expect((await empty.json()).data).toEqual([]);
+
+      setSystemTime(new Date(Date.now() + 301_000));
+      spy.mockResolvedValueOnce(Response.json(scheduleFixture));
+      spy.mockResolvedValueOnce(Response.json(moviesFixture));
+      expect((await (await handle("/")).json()).data).toHaveLength(moviesFixture.length);
+    } finally {
+      spy.mockRestore();
+      setSystemTime();
+    }
+  });
+
+  test("asks again after five minutes when a scheduled movie is missing", async () => {
+    const [missing] = moviesFixture;
+    const spy = spyOn(globalThis, "fetch");
+    try {
+      spy.mockResolvedValueOnce(Response.json(scheduleFixture));
+      spy.mockResolvedValueOnce(Response.json([{ ...missing, id: "327878" }]));
+      expect((await handle(`/${missing.id}`)).status).toBe(404);
+      expect((await handle("/")).headers.get("cache-control")).toMatch(/s-maxage=(300|299),/);
+
+      setSystemTime(new Date(Date.now() + 301_000));
+      spy.mockResolvedValueOnce(Response.json(scheduleFixture));
+      spy.mockResolvedValueOnce(Response.json(moviesFixture));
+      expect((await handle(`/${missing.id}`)).status).toBe(200);
+    } finally {
+      spy.mockRestore();
+      setSystemTime();
+    }
+  });
+
+  test("returns 502 when none of the scheduled movies come back", async () => {
+    const spy = spyOn(globalThis, "fetch");
+    spy.mockResolvedValueOnce(Response.json(scheduleFixture));
+    spy.mockResolvedValueOnce(Response.json([]));
+    const res = await handle("/");
+    spy.mockRestore();
+    expect(res.status).toBe(502);
+  });
+
   test("returns 502 when service throws", async () => {
     const spy = spyOn(CinemaService, "list").mockImplementation(() =>
       Promise.reject(new Error("upstream down")),
@@ -54,7 +103,7 @@ describe("GET /moncine/movies", () => {
 
 describe("GET /moncine/movies/:id", () => {
   test("returns 200 with movie detail from cache", async () => {
-    Cache.set("cinema:detail:317669", mockMovie, 60_000);
+    Cache.set("cinema:list", [mockMovie], 60_000);
     const res = await handle("/317669");
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toMatch(
@@ -66,9 +115,8 @@ describe("GET /moncine/movies/:id", () => {
   });
 
   test("returns 404 for unknown ID", async () => {
-    const spy = spyOn(CinemaService, "detail").mockImplementation(() => Promise.resolve(null));
+    Cache.set("cinema:list", [mockMovie], 60_000);
     const res = await handle("/999999");
-    spy.mockRestore();
     expect(res.status).toBe(404);
     expect(res.headers.get("cache-control")).toBe("no-store");
 

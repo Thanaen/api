@@ -20,7 +20,8 @@ describe("parsePrice", () => {
 
 describe("parseListingHtml", () => {
   test("returns each product once, in page order", () => {
-    const paniers = parseListingHtml(listingHtml);
+    const { paniers, complete } = parseListingHtml(listingHtml);
+    expect(complete).toBe(true);
     expect(paniers.map(({ id, price }) => [id, price])).toEqual([
       [3, 15],
       [2, 20],
@@ -35,8 +36,18 @@ describe("parseListingHtml", () => {
     });
   });
 
-  test("returns empty array for empty HTML", () => {
-    expect(parseListingHtml("<html><body></body></html>")).toEqual([]);
+  test("skips a basket whose price can't be read", () => {
+    const unreadable = listingHtml.replace(/15,00/g, "Prix sur demande");
+    const { paniers, complete } = parseListingHtml(unreadable);
+    expect(paniers.map(({ id }) => id)).toEqual([2, 4]);
+    expect(complete).toBe(false);
+
+    const missing = listingHtml.replace('class="price"', "");
+    expect(parseListingHtml(missing).paniers.map(({ id }) => id)).toEqual([2, 4]);
+  });
+
+  test("rejects a page without baskets, such as a maintenance page", () => {
+    expect(() => parseListingHtml("<html><body></body></html>")).toThrow();
   });
 });
 
@@ -63,6 +74,21 @@ describe("parseDetailHtml", () => {
     expect(noComp.name).toBe("CORBEILLE DE FRUIT A OFFRIR");
     expect(noComp.price).toBe(34);
     expect(noComp.composition).toEqual([]);
+  });
+
+  test.each([
+    ["pour 4 personnes", "environ 4.5 kg"],
+    ["pour 4 à 5 personnes", "environ 4,5 kg"],
+    ["pour 1 personne", "environ 4 kg"],
+  ])("reads %s, %s", (servings, weight) => {
+    const html = detailHtml
+      .replace(/pour 1 à 2 personnes/i, servings)
+      .replace(/environ 4 kg/i, weight);
+    expect(parseDetailHtml(html, 1)).toMatchObject({ servings, weight });
+  });
+
+  test("rejects a page without a basket", () => {
+    expect(() => parseDetailHtml("<html><body></body></html>", 1)).toThrow();
   });
 
   test("handles missing description div gracefully", () => {

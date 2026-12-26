@@ -1,5 +1,6 @@
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 
+import type { TimestampedResult } from "../cache";
 import { track, trackException } from "../telemetry";
 import { getDb, isDatabaseConfigured } from "./index";
 import { cache } from "./schema";
@@ -31,18 +32,15 @@ async function withinDeadline<T>(operation: "read" | "write", query: Promise<T>)
 }
 
 export abstract class CacheRepository {
-  static async get<T>(key: string): Promise<T | null> {
-    const result = await this.getWithMeta<T>(key);
-    return result?.data ?? null;
-  }
-
-  static async getWithMeta<T>(key: string): Promise<{ data: T; lastUpdated: string } | null> {
+  static async getWithMeta<T>(
+    key: string,
+  ): Promise<{ result: TimestampedResult<T>; expiresAt: Date } | null> {
     if (!isDatabaseConfigured()) return null;
 
     const rows = await withinDeadline(
       "read",
       getDb()
-        .select({ data: cache.data, createdAt: cache.createdAt })
+        .select({ data: cache.data, createdAt: cache.createdAt, expiresAt: cache.expiresAt })
         .from(cache)
         .where(and(eq(cache.key, key), gt(cache.expiresAt, sql`now()`)))
         .orderBy(desc(cache.createdAt))
@@ -52,7 +50,10 @@ export abstract class CacheRepository {
 
     const row = rows?.[0];
     if (!row) return null;
-    return { data: row.data as T, lastUpdated: row.createdAt.toISOString() };
+    return {
+      result: { data: row.data as T, lastUpdated: row.createdAt.toISOString() },
+      expiresAt: row.expiresAt,
+    };
   }
 
   static async set<T>(key: string, data: T, ttlMs: number): Promise<void> {

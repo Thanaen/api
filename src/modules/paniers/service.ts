@@ -1,13 +1,14 @@
 import { parse } from "node-html-parser";
 
-import { CacheRepository } from "../../db/cache-repository";
-import { trackedFetch } from "../../telemetry";
-import { Cache, secondsUntilNextSaturday1am } from "./cache";
-import type { CompositionItem, PanierDetail, PanierSummary, TimestampedResult } from "./model";
+import { cached, INCOMPLETE_TTL_MS, type TimestampedResult } from "../../cache";
+import { track, trackedFetch } from "../../telemetry";
+import { secondsUntilNextSaturday1am } from "./cache";
+import type { CompositionItem, PanierDetail, PanierSummary } from "./model";
 
 const BASE_URL = "https://www.panierdeladour.com";
 const LISTING_PATH = "/5-les-paniers-de-saison";
-const LISTING_CACHE_KEY = "paniers:list";
+export const LISTING_CACHE_KEY = "paniers:list";
+export const detailCacheKey = (id: number) => `paniers:detail:${id}`;
 const FETCH_TIMEOUT = 10_000;
 const SOURCE = "panierdeladour";
 
@@ -21,7 +22,7 @@ async function fetchPage(url: string): Promise<string> {
   return await response.text();
 }
 
-export function parseListingHtml(html: string): PanierSummary[] {
+export function parseListingHtml(html: string): { paniers: PanierSummary[]; complete: boolean } {
   const root = parse(html);
   const seen = new Set<number>();
   const paniers: PanierSummary[] = [];
@@ -34,33 +35,44 @@ export function parseListingHtml(html: string): PanierSummary[] {
     const nameEl = el.querySelector(".product_name a");
     const name = nameEl?.text.trim() ?? "";
     const url = nameEl?.getAttribute("href") ?? "";
-    const priceText = el.querySelector(".price")?.text ?? "0";
+    const priceText = el.querySelector(".price")?.text ?? "";
+    const price = parsePrice(priceText);
     const imageUrl = el.querySelector(".cover_image img")?.getAttribute("src") ?? "";
+
+    // One basket without a usable price must not take the other ones down.
+    if (!Number.isFinite(price)) {
+      track("panier_skipped", { id, price_text: priceText });
+      continue;
+    }
 
     paniers.push({
       id,
       name,
-      price: parsePrice(priceText),
+      price,
       url,
       imageUrl,
     });
   }
 
-  return paniers;
+  if (paniers.length === 0) throw new Error("No basket found on the listing page");
+  return { paniers, complete: paniers.length === seen.size };
 }
 
 export function parseDetailHtml(html: string, id: number): Omit<PanierDetail, "id"> {
   const root = parse(html);
 
   const name = root.querySelector('h1.h1[itemprop="name"]')?.text.trim() ?? "";
-  const price = Number(root.querySelector('span[itemprop="price"]')?.getAttribute("content") ?? 0);
+  const price = parsePrice(
+    root.querySelector('span[itemprop="price"]')?.getAttribute("content") ?? "",
+  );
+  if (!name || !Number.isFinite(price)) throw new Error(`No basket found on the page of ${id}`);
 
   const descDiv = root.querySelector(`#product-description-short-${id}[itemprop="description"]`);
   const fullText = descDiv?.text ?? "";
 
   const descriptionMatch = descDiv?.querySelector("p")?.text.trim() ?? "";
-  const weightMatch = fullText.match(/environ\s+[\d,]+\s*kg/i);
-  const servingsMatch = fullText.match(/pour\s+\d+\s+.*?\s+personnes/i);
+  const weightMatch = fullText.match(/environ\s+\d+(?:[.,]\d+)?\s*kg/i);
+  const servingsMatch = fullText.match(/pour\s+\d+\s+(?:.{1,20}?\s)?personnes?\b/i);
 
   const composition: CompositionItem[] = [];
   if (descDiv) {
@@ -89,50 +101,24 @@ export function parseDetailHtml(html: string, id: number): Omit<PanierDetail, "i
   };
 }
 
+const untilNextResetMs = () => secondsUntilNextSaturday1am() * 1000;
+
 export abstract class PanierService {
-  static async list(): Promise<TimestampedResult<PanierSummary[]>> {
-    const cached = Cache.getWithMeta<PanierSummary[]>(LISTING_CACHE_KEY);
-    if (cached) return cached;
-
-    const dbCached = await CacheRepository.getWithMeta<PanierSummary[]>(LISTING_CACHE_KEY);
-    if (dbCached) {
-      Cache.set(LISTING_CACHE_KEY, dbCached.data, secondsUntilNextSaturday1am() * 1000);
-      return dbCached;
-    }
-
-    const html = await fetchPage(BASE_URL + LISTING_PATH);
-    const paniers = parseListingHtml(html);
-    const lastUpdated = new Date().toISOString();
-
-    Cache.set(LISTING_CACHE_KEY, paniers, secondsUntilNextSaturday1am() * 1000);
-    await CacheRepository.set(LISTING_CACHE_KEY, paniers, secondsUntilNextSaturday1am() * 1000);
-
-    return { data: paniers, lastUpdated };
+  static list(): Promise<TimestampedResult<PanierSummary[]>> {
+    return cached(LISTING_CACHE_KEY, async () => {
+      const { paniers, complete } = parseListingHtml(await fetchPage(BASE_URL + LISTING_PATH));
+      return { data: paniers, ttlMs: complete ? untilNextResetMs() : INCOMPLETE_TTL_MS };
+    });
   }
 
   static async detail(id: number): Promise<TimestampedResult<PanierDetail> | null> {
-    const cacheKey = `paniers:detail:${id}`;
-
-    const cached = Cache.getWithMeta<PanierDetail>(cacheKey);
-    if (cached) return cached;
-
-    const dbCached = await CacheRepository.getWithMeta<PanierDetail>(cacheKey);
-    if (dbCached) {
-      Cache.set(cacheKey, dbCached.data, secondsUntilNextSaturday1am() * 1000);
-      return dbCached;
-    }
-
     const { data: paniers } = await this.list();
     const panier = paniers.find((p) => p.id === id);
     if (!panier) return null;
 
-    const html = await fetchPage(panier.url);
-    const detail: PanierDetail = { id, ...parseDetailHtml(html, id) };
-    const lastUpdated = new Date().toISOString();
-
-    Cache.set(cacheKey, detail, secondsUntilNextSaturday1am() * 1000);
-    await CacheRepository.set(cacheKey, detail, secondsUntilNextSaturday1am() * 1000);
-
-    return { data: detail, lastUpdated };
+    return cached(detailCacheKey(id), async () => ({
+      data: { id, ...parseDetailHtml(await fetchPage(panier.url), id) },
+      ttlMs: untilNextResetMs(),
+    }));
   }
 }
