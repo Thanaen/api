@@ -99,7 +99,7 @@ priv const LISTING_PATH: str = "/5-les-paniers-de-saison"
 
 priv fn site() -> api.Upstream { api.Upstream { name: "panierdeladour", origin: "https://www.panierdeladour.com" } }
 
-/// The shop edits its baskets on Thursday mornings, and now and then on a Monday morning instead.
+/// The shop edits its baskets on Thursday mornings, and sometimes on Monday mornings. Noon UTC is after both.
 priv fn next_baskets(now: std.time.Timestamp) -> std.time.Timestamp {
     let monday = api.calendar.next_weekly(now, .Mon, 12)
     let thursday = api.calendar.next_weekly(now, .Thu, 12)
