@@ -31,6 +31,8 @@ pub layer Paniers.Live: Paniers needs { http.Client, Store, Refreshes, Telemetry
         let listing = listing_in(listings, .Expired)?
         if listing.content.data.any({ panier => panier.id == id }) && details.find(key, accept)? is .Some(detail) {
             if detail.has_expired() { Refreshes.request(.Panier(id)) }
+            // The basket may be gone since, so an expired listing doesn't vouch for it any longer than that.
+            if listing.has_expired() && !detail.has_expired() { detail.expires_at = listing.expires_at }
             return .Some(detail)
         }
         // An expired listing may lack a new basket, or have one that is gone or has another address by now.
