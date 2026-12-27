@@ -118,24 +118,35 @@ priv fn read_tag(source: [u8], start: u64) -> Tag {
     tag
 }
 
-/// Ends every element still open from position `depth` of `open`.
-priv fn Document.close_from(mut d: Document, mut open: Vec<u64>, depth: u64) {
-    while open.len() > depth {
-        let index = open[open.len() - 1]
-        d.elements[index].end = d.elements.len()
-        d.elements[index].text_end = d.texts.len()
-        open.truncate(open.len() - 1)
-    }
+/// The elements that are still open at some point of the page.
+priv struct OpenElements {
+    /// Each element's index, and the entry of `depths` for its tag. The innermost is last.
+    stack: Vec<(u64, u64)>,
+    /// The positions in `stack` of each tag, in order. Without this, every stray tag would search the whole stack.
+    depths: Map<str, Vec<u64>>,
 }
 
-/// The position in `open` of the innermost open `tag`.
-priv fn Document.innermost(d: Document, open: Vec<u64>, tag: str) -> Option<u64> {
-    let i = open.len()
-    while i > 0 {
-        i -= 1
-        if d.elements[open[i]].tag == tag { return .Some(i) }
+priv fn OpenElements.push(mut open: OpenElements, index: u64, tag: str) {
+    let entry = open.depths.ensure_str(tag, [])
+    open.depths.push_at(entry, open.stack.len())
+    open.stack.push((index, entry))
+}
+
+/// The position in the stack of the innermost open `tag`.
+priv fn OpenElements.innermost(open: OpenElements, tag: str) -> Option<u64> {
+    let depths = open.depths.get_view_str(tag) ?? return .None
+    if depths.is_empty() { .None } else { .Some(depths[depths.len() - 1]) }
+}
+
+/// Ends every element still open from position `depth` of the stack.
+priv fn Document.close_from(mut d: Document, mut open: OpenElements, depth: u64) {
+    while open.stack.len() > depth {
+        let (index, entry) = open.stack[open.stack.len() - 1]
+        d.elements[index].end = d.elements.len()
+        d.elements[index].text_end = d.texts.len()
+        open.depths.with_value_mut(entry, { mut depths => depths.truncate(depths.len() - 1) })
+        open.stack.truncate(open.stack.len() - 1)
     }
-    .None
 }
 
 /// Where the raw content of `tag` that starts at `from` stops: at its closing tag, or the end.
@@ -150,7 +161,7 @@ priv fn Document.push_text(mut d: Document, source: [u8], from: u64, to: u64) {
 pub fn Document.parse(page: str) -> Document {
     let source: [u8] = page
     let d = Document { elements: [], texts: [] }
-    let open: Vec<u64> = []
+    let open = OpenElements { stack: [], depths: Map.new() }
     let at: u64 = 0
     while at < source.len() {
         let mark = scan(source, at, { b => b == '<' })
@@ -167,7 +178,7 @@ pub fn Document.parse(page: str) -> Document {
         } else if next == '/' {
             let name_end = scan(source, mark + 2, { b => is_space(b) || b == '>' })
             let name = std.text.lower(std.text.from_utf8_lossy(source[mark + 2..name_end]))
-            if d.innermost(open, name) is .Some(depth) { d.close_from(mut open, depth) }
+            if open.innermost(name) is .Some(depth) { d.close_from(mut open, depth) }
             at = std.num.min(scan(source, name_end, { b => b == '>' }) + 1, source.len())
         } else if std.text.is_ascii_alpha(next) {
             let tag = read_tag(source, mark + 1)
@@ -188,7 +199,7 @@ pub fn Document.parse(page: str) -> Document {
             if raw {
                 at = raw_end(page, at, tag.name)
             }
-            if !childless { open.push(index) }
+            if !childless { open.push(index, tag.name) }
         } else {
             d.push_text(source, mark, mark + 1)
             at = mark + 1
@@ -199,10 +210,10 @@ pub fn Document.parse(page: str) -> Document {
 }
 
 /// Closes an open `tag` that a new one ends, unless a table or list between them holds the new one.
-priv fn Document.close_same(mut d: Document, mut open: Vec<u64>, tag: str) {
-    if d.innermost(open, tag) is .Some(depth) {
-        for i in depth + 1..open.len() {
-            if is_one_of(d.elements[open[i]].tag, ["table", "ul", "ol", "div"]) { return }
+priv fn Document.close_same(mut d: Document, mut open: OpenElements, tag: str) {
+    if open.innermost(tag) is .Some(depth) {
+        for holder in ["table", "ul", "ol", "div"] {
+            if open.innermost(holder) is .Some(between) && between > depth { return }
         }
         d.close_from(mut open, depth)
     }
