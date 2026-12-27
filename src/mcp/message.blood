@@ -36,6 +36,29 @@ priv struct NotAMessage {
     id: std.json.Value,
 }
 
+/// The members that the server reads nest up to `params._meta.<client>.name`.
+priv const READ_DEPTH: u64 = 4
+
+/// A copy of `node` without what the server never reads: the items of lists, and members nested deeper than
+/// `depth`. A full copy can take over 100 times the memory of its JSON, and the allocator keeps most of it.
+priv fn outline(node: std.json.DocNode, depth: u64 = READ_DEPTH) -> std.json.Value {
+    match node.kind() {
+        .Array => .List { items: std.buf.new() },
+        .Object => {
+            let keys = std.buf.new<str>()
+            let values = std.buf.new<std.json.Value>()
+            let fields = node.fields()
+            while depth > 0 && fields.next(node) is .Some(field) {
+                keys.push(field.key_str())
+                values.push(outline(field.value, depth - 1))
+            }
+            .Object { keys, values }
+        },
+        // Parsed again because a `Doc` rewrites numbers. Part of a valid document is always valid.
+        _ => std.json.Value.parse_bytes(node.raw_bytes()) ?? .Null,
+    }
+}
+
 priv fn parse_message(value: std.json.Value) -> Message fails { NotAMessage } {
     let id = member(value, "id")
     let shown_id: std.json.Value = match id {
