@@ -53,38 +53,20 @@ test("reports each request to PostHog before it stops", async () => {
   ]);
 });
 
-test("serves what the database holds, and loads the rest of it without asking a site", async () => {
+test("serves what the database holds", async () => {
   const basket = { id: 7, name: "Le Panier", price: 20, url: "https://a.test/7", imageUrl: "" };
-  const { url: _, ...summary } = basket;
-  const detail = { ...summary, description: "", weight: "", servings: "", composition: [] };
-  const stored = new Map<string, unknown>([
-    ["cinema:list", []],
-    ["paniers:list", [basket]],
-    ["paniers:detail:7", detail],
-  ]);
-  const read = new Set<string>();
-  const complete = Promise.withResolvers<void>();
-  const neon = Bun.serve({
-    port: 0,
-    fetch: async (request) => {
-      const query: unknown = await request.json();
-      const params = query instanceof Object && "params" in query ? query.params : [];
-      const key = Array.isArray(params) ? String(params[0]) : "";
-      if (!stored.has(key)) return Response.json({ rows: [] });
-      read.add(key);
-      if (read.size === stored.size) complete.resolve();
-      const row = {
-        data: JSON.stringify(stored.get(key)),
+  const neon = fakeService({
+    rows: [
+      {
+        data: JSON.stringify([basket]),
         created_at: "2026-01-02T03:04:05.678Z",
         expires_at: "2100-01-01T00:00:00.000Z",
-      };
-      return Response.json({ rows: [row] });
-    },
+      },
+    ],
   });
-  afterAll(() => neon.stop(true));
   const { url } = await startServer({
     DATABASE_URL: "postgres://user:password@db.example.com/main",
-    NEON_LOCAL_FETCH_ENDPOINT: neon.url.href,
+    NEON_LOCAL_FETCH_ENDPOINT: neon.url,
   });
 
   const response = await fetch(new URL("/paniersdeladour/paniers/", url));
@@ -92,7 +74,43 @@ test("serves what the database holds, and loads the rest of it without asking a 
     data: [basket],
     lastUpdated: "2026-01-02T03:04:05.678Z",
   });
-  await complete.promise;
+  // The other query is the one of the warm-up, which can't use a row without a key.
+  expect(neon.received).toContainEqual(expect.objectContaining({ params: ["paniers:list"] }));
+});
+
+test("reads the database once when it starts, and asks no site", async () => {
+  const asked: string[] = [];
+  const site = Bun.serve({
+    port: 0,
+    fetch: (request) => {
+      asked.push(request.url);
+      return new Response();
+    },
+  });
+  afterAll(() => site.stop(true));
+  // The database lacks the page of this basket.
+  const basket = { id: 7, name: "Le Panier", price: 20, url: site.url.href, imageUrl: "" };
+  const neon = fakeService({
+    rows: [
+      {
+        key: "paniers:list",
+        data: JSON.stringify([basket]),
+        created_at: "2026-01-02T03:04:05.678Z",
+        expires_at: "2100-01-01T00:00:00.000Z",
+      },
+    ],
+  });
+  const { url } = await startServer({
+    DATABASE_URL: "postgres://user:password@db.example.com/main",
+    NEON_LOCAL_FETCH_ENDPOINT: neon.url,
+  });
+
+  await Bun.sleep(200);
+  expect(neon.received).toMatchObject([{ params: [] }]);
+  const response = await fetch(new URL("/paniersdeladour/paniers", url));
+  expect(await response.json()).toMatchObject({ data: [basket] });
+  expect(neon.received).toHaveLength(1);
+  expect(asked).toEqual([]);
 });
 
 test("serves what is in memory while every worker waits for a site", async () => {

@@ -25,8 +25,6 @@ pub enum Accept {
     Current,
     /// Also one that expired a short time ago.
     Expired,
-    /// The same, for a caller in no hurry: `load` only runs once the store has answered or given up.
-    Patient,
 }
 
 /// The longest time an entry is answered after its expiry. Shared caches are told the same.
@@ -98,7 +96,6 @@ pub fn Cache.get_or_load<T: std.Json + std.Clone + std.Storable + std.Portable +
     load: () -> Result<Fresh<T>, Unavailable>,
 ) -> Cached<T> needs { Store, std.sys.Clock, std.tasks.Tasks } fails { Unavailable } {
     if c.in_memory(key, accept) is .Some(cached) { return cached }
-    if accept is .Patient && c.find(key, accept)? is .Some(cached) { return cached }
     let found = c.loads.run_cloned(key.clone(), { => try c.find_or_load_alone(key, accept, load) }) catch {
         std.tasks.Cancelled => fail Unavailable { reason: "the server is stopping" },
     }
@@ -152,8 +149,17 @@ pub fn Cache.in_memory<T: std.Clone + std.Storable + std.Portable>(c: Cache<T>, 
     if accept.takes(cached) { .Some(cached) } else { .None }
 }
 
+/// Puts the entry of `key` in `stored` in memory. One that a request put there meanwhile stays: it may be newer
+/// and have the same expiry.
+pub fn Cache.warm<T: std.Json + std.Clone + std.Storable + std.Portable>(c: Cache<T>, key: str, stored: Map<str, StoredEntry>) {
+    let cached = cached_entry<T>(stored.get_cloned(key) ?? return) ?? return
+    c.entries.with_mutex { mut entries =>
+        if !entries.contains(key) { let _ = entries.put(key.clone(), cached) }
+    }
+}
+
 priv fn Accept.takes<T>(accept: Accept, cached: Cached<T>) -> bool needs { std.sys.Clock } {
-    !cached.has_expired() || !(accept is .Current) && cached.stale_until.ns >= std.sys.Clock.wall().ns
+    !cached.has_expired() || accept is .Expired && cached.stale_until.ns >= std.sys.Clock.wall().ns
 }
 
 priv fn Cache.look_up<T: std.Json + std.Clone + std.Storable + std.Portable>(c: Cache<T>, key: str) -> Option<Cached<T>>
@@ -268,9 +274,12 @@ priv fn fresh_entry<T>(move fresh: Fresh<T>) -> Cached<T> needs { std.sys.Clock 
     }
 }
 
-/// The stored entry of `key`. One that this version can't read counts as missing.
 priv fn stored_entry<T: std.Json>(key: str) -> Option<Cached<T>> needs { Store } {
-    let .Some(stored) = Store.read(key) else { return .None }
+    cached_entry<T>(Store.read(key) ?? return .None)
+}
+
+/// What `stored` holds. An entry that this version can't read counts as missing.
+priv fn cached_entry<T: std.Json>(stored: StoredEntry) -> Option<Cached<T>> {
     match (try std.json.decode<T>(stored.json)) {
         .Ok(data) => .Some(Cached {
             content: Timestamped { data: move data, last_updated: api.calendar.iso_millis(stored.created_at) },

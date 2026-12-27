@@ -157,11 +157,11 @@ priv layer Exchange.Worker: http.Exchange needs { http.WorkerHandler } {
 
 /// An empty store that sends the count of available workers each time it is read.
 priv layer Store.Watching(available: std.sync.Shared<std.sync.Atomic<u64>>, seen: std.sync.Channel<u64>): Store {
-    fn wake() -> bool { true }
     fn read(_key: str) -> Option<StoredEntry> {
         let _ = seen.try_send(available.with({ count => count.load(.Relaxed) }))
         .None
     }
+    fn read_current() -> Map<str, StoredEntry> { Map.new() }
     fn write(_key: str, _json: str, _expires_at: std.time.Timestamp) {}
 }
 
@@ -183,5 +183,60 @@ test "a worker isn't available while it looks further than memory" {
         }
         assert seen.try_recv()? == 0
         assert seen.try_recv() is .Err(_)
+    }
+}
+
+/// A row as Neon returns it, stored when test clocks start.
+priv fn row(key: str, data: str) -> str {
+    std.json.encode(KeyedRow {
+        key: key.clone(),
+        row: CacheRow {
+            data: data.clone(),
+            created_at: "1970-01-01T00:00:00.000Z",
+            expires_at: "1970-01-03T01:00:00.000Z",
+        },
+    })
+}
+
+priv fn basket_row(id: u64) -> str {
+    row("paniers:detail:$id", std.json.encode(api.paniers.PanierDetail {
+        id, name: "", price: Price { euros: 20.0 }, description: "", weight: "", servings: "", image_url: "", composition: [],
+    }))
+}
+
+/// The database returns `rows` to every query.
+priv fn database_returns(rows: Vec<str>) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on(.Post, .Any, 200, "{\"rows\":[${std.text.join(rows, ",")}]}")
+}
+
+test "a server that starts takes what the database has, and leaves the rest to the requests" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    let writes = PendingWrite.queue()
+    defer writes.release()
+    let db = api.neon.Database.from_url("postgres://user:secret@db.example.com/main", .None)?
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Telemetry.None,
+        Store.Neon(db, writes), Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.MemoryOnly
+    } {
+        let server = http.TestServer.new()?
+        let paths = ["/moncine/movies", "/paniersdeladour/paniers", "/paniersdeladour/paniers/7", "/paniersdeladour/paniers/8"]
+
+        database_returns([row("cinema:list", "[]"), basket_row(7)])
+        warm_up()
+        assert [server.get(path).status for path in paths] == [200, 599, 599, 599]
+
+        // Basket 8 is no longer on sale.
+        let listing = row("paniers:list", "[{\"id\":7,\"name\":\"\",\"price\":20,\"url\":\"https://a.test/7\",\"imageUrl\":\"\"}]")
+        database_returns([listing, basket_row(7), basket_row(8)])
+        warm_up()
+        assert [server.get(path).status for path in paths] == [200, 200, 200, 404]
+
+        // One query each time, and nothing for the sites.
+        assert http.ClientStubCtrl.request_count() == 2
+        assert movies.waiting.len() + paniers.waiting.len() == 0
     }
 }

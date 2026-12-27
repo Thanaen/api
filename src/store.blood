@@ -10,10 +10,10 @@ pub struct StoredEntry {
 }
 
 pub shareable service Store {
-    /// Waits until the database answers, however long it takes to wake. False if there is none or it fails.
-    fn wake() -> bool;
     /// The newest entry of `key` that hasn't expired, else the newest one.
     fn read(key: str) -> Option<StoredEntry>;
+    /// The entries that haven't expired, the newest of each key. Waits for a database that has to wake.
+    fn read_current() -> Map<str, StoredEntry>;
     fn write(key: str, json: str, expires_at: std.time.Timestamp);
 }
 
@@ -23,13 +23,13 @@ priv const DEADLINE_MS: u64 = 1_500
 /// How long a read may take before the upstream site is asked as well. An awake database answers in
 /// less than 75 ms, connection included.
 priv const SLOW_READ_MS: u64 = 100
-/// Nobody waits for a write or for [[Store.wake]], so they can outlast the wake-up.
+/// No request waits for a write or for [[Store.read_current]], so they can outlast the wake-up.
 priv const WAKE_TIMEOUT_MS: u64 = 20_000
 priv const PENDING_WRITES: u64 = 256
 
 pub layer Store.None: Store {
-    fn wake() -> bool { false }
     fn read(_key: str) -> Option<StoredEntry> { .None }
+    fn read_current() -> Map<str, StoredEntry> { Map.new() }
     fn write(_key: str, _json: str, _expires_at: std.time.Timestamp) {}
 }
 
@@ -37,8 +37,8 @@ pub layer Store.None: Store {
 pub layer Store.Neon(db: api.neon.Database, writes: std.sync.Channel<PendingWrite>): Store
     needs { http.Client, Telemetry, std.sys.Clock }
 {
-    fn wake() -> bool { wake(db) }
     fn read(key: str) -> Option<StoredEntry> { read_entry(db, key) }
+    fn read_current() -> Map<str, StoredEntry> { read_current_entries(db) }
     fn write(key: str, json: str, expires_at: std.time.Timestamp) {
         let _ = writes.try_send(PendingWrite { key: key.clone(), json: json.clone(), expires_at })
     }
@@ -81,19 +81,6 @@ priv fn write_entry(db: api.neon.Database, pending: PendingWrite) needs { http.C
     }
 }
 
-priv fn wake(db: api.neon.Database) -> bool needs { http.Client, Telemetry } {
-    try {
-        db.batch([api.neon.Query { query: "SELECT 1" }], WAKE_TIMEOUT_MS)?
-        true
-    } catch {
-        api.neon.QueryFailed { reason } => {
-            // Given up because the server stops, it says nothing about the database.
-            if !std.tasks.scope_cancelled() { record_failure("wake", reason) }
-            false
-        },
-    }
-}
-
 @derive(std.Json)
 priv struct CacheRow {
     data: str,
@@ -101,15 +88,28 @@ priv struct CacheRow {
     expires_at: str,
 }
 
+priv fn CacheRow.entry(row: CacheRow) -> StoredEntry fails { std.Malformed } {
+    StoredEntry {
+        json: row.data.clone(),
+        created_at: std.time.parse_rfc3339(row.created_at)?,
+        expires_at: std.time.parse_rfc3339(row.expires_at)?,
+    }
+}
+
+/// What a query selects for a [[CacheRow]].
+priv const ROW_COLUMNS: str = """
+    data::text AS data,
+    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+    to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS expires_at
+    """
+
 priv fn read_entry(db: api.neon.Database, key: str) -> Option<StoredEntry>
     needs { http.Client, Telemetry, std.sys.Clock }
 {
     let timer = std.time.Timer.start()
     let query = api.neon.Query {
         query: """
-            SELECT data::text AS data,
-                   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
-                   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS expires_at
+            SELECT $ROW_COLUMNS
             FROM cache
             WHERE key = $1
             ORDER BY expires_at <= now(), created_at DESC
@@ -122,11 +122,7 @@ priv fn read_entry(db: api.neon.Database, key: str) -> Option<StoredEntry>
         let duration_ms = timer.elapsed_ms()
         if duration_ms >= SLOW_READ_MS { record_slow_read(duration_ms, true) }
         let .Some(row) = rows.get_view(0) else { return .None }
-        .Some(StoredEntry {
-            json: row.data.clone(),
-            created_at: std.time.parse_rfc3339(row.created_at)?,
-            expires_at: std.time.parse_rfc3339(row.expires_at)?,
-        })
+        .Some(row.entry()?)
     } catch {
         api.neon.QueryFailed { reason } => {
             if std.tasks.scope_cancelled() {
@@ -143,6 +139,34 @@ priv fn read_entry(db: api.neon.Database, key: str) -> Option<StoredEntry>
             .None
         },
     }
+}
+
+@derive(std.Json)
+priv struct KeyedRow {
+    key: str,
+    @std.Json(flatten) row: CacheRow,
+}
+
+priv fn read_current_entries(db: api.neon.Database) -> Map<str, StoredEntry> needs { http.Client, Telemetry } {
+    let query = api.neon.Query {
+        query: """
+            SELECT DISTINCT ON (key) key, $ROW_COLUMNS
+            FROM cache
+            WHERE expires_at > now()
+            ORDER BY key, cache.created_at DESC
+            """,
+    }
+    let entries = Map.new<str, StoredEntry>()
+    try {
+        for current in db.rows<KeyedRow>(query, WAKE_TIMEOUT_MS)? { entries.insert(current.key.clone(), current.row.entry()?) }
+    } catch {
+        api.neon.QueryFailed { reason } => {
+            // Given up because the server stops, it says nothing about the database.
+            if !std.tasks.scope_cancelled() { record_failure("read_current", reason) }
+        },
+        std.Malformed { .. } => record_failure("read_current", "a stored timestamp is unreadable"),
+    }
+    entries
 }
 
 priv fn record_failure(operation: str, reason: str) needs { Telemetry } {

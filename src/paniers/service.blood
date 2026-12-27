@@ -8,6 +8,8 @@ pub shareable service Paniers {
     fn recall_listing(accept: Accept) -> Option<Cached<Vec<api.paniers.PanierSummary>>>;
     /// What `detail` returns, if memory is enough to tell.
     fn recall_detail(id: u64, accept: Accept) -> Option<Option<Cached<api.paniers.PanierDetail>>>;
+    /// Puts the listing in `stored` in memory, and the baskets it has.
+    fn warm(stored: Map<str, StoredEntry>);
 }
 
 /// The baskets on sale.
@@ -60,6 +62,12 @@ pub layer Paniers.Live: Paniers needs { http.Client, Store, Refreshes, Telemetry
         if url_of(id, listing) is .None { return if listing.has_expired() { .None } else { .Some(.None) } }
         let detail = details.in_memory("paniers:detail:$id", accept) ?? return .None
         .Some(.Some(vouched(id, move detail, listing)))
+    }
+
+    fn warm(stored: Map<str, StoredEntry>) {
+        listings.warm("paniers:list", stored)
+        let listing = listings.in_memory("paniers:list", .Current) ?? return
+        for panier in listing.content.data { details.warm("paniers:detail:${panier.id}", stored) }
     }
 }
 
