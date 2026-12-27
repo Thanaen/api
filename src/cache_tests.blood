@@ -232,6 +232,37 @@ priv layer Store.Waiting(entry: StoredEntry, asked: std.sync.Channel<str>, answe
     fn write(_key: str, _json: str, _expires_at: std.time.Timestamp) {}
 }
 
+test "a load that joins the lookup of a caller with lower demands still returns a new entry" {
+    let expired = StoredEntry {
+        json: "\"old\"",
+        created_at: std.time.Timestamp { ns: -100 * MINUTE_NS },
+        expires_at: std.time.Timestamp { ns: -MINUTE_NS },
+    }
+    let asked: std.sync.Channel<str> = std.sync.Channel.new(4)
+    defer asked.release()
+    let answer: std.sync.Channel<str> = std.sync.Channel.new(4)
+    defer answer.release()
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, Store.Waiting(expired, asked, answer) } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        let loaded = ""
+        scope {
+            let lookup = fork { try cache.get_or_load("key", .Expired, { =>
+                let _ = std.sync.WaitFlag.new().wait_cancel(.None)
+                Result.Err(Unavailable { reason: "given up" })
+            }) }
+            let _ = (try asked.recv()).ok()
+            let load = fork { try cache.load("key", { => Result.Ok(for_a_minute("new")) }) }
+            // Long enough for the load to join.
+            let _ = try std.tasks.sleep(std.time.millis(50))
+            answer.close()
+            let _ = lookup.join_ok()
+            if load.join_ok() is .Ok(cached) { loaded = cached.content.data.clone() }
+        }
+        assert loaded == "new"
+    }
+}
+
 test "a slow query doesn't replace a newer entry" {
     let expired = StoredEntry {
         json: "\"old\"",

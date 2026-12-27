@@ -125,6 +125,16 @@ pub fn Cache.load<T: std.Json + std.Clone + std.Storable + std.Portable + std.Sh
     key: str,
     load: () -> Result<Fresh<T>, Unavailable>,
 ) -> Cached<T> needs { Store, std.sys.Clock } fails { Unavailable } {
+    let cached = c.join_load(key, load)?
+    // It may be the lookup of a caller that takes expired entries.
+    if cached.has_expired() { c.join_load(key, load)? } else { cached }
+}
+
+priv fn Cache.join_load<T: std.Json + std.Clone + std.Storable + std.Portable + std.Shareable>(
+    c: Cache<T>,
+    key: str,
+    load: () -> Result<Fresh<T>, Unavailable>,
+) -> Cached<T> needs { Store, std.sys.Clock } fails { Unavailable } {
     let loaded = c.loads.run_cloned(key.clone(), { => try c.load_alone(key, load) }) catch {
         std.tasks.Cancelled => fail Unavailable { reason: "the server is stopping" },
     }

@@ -15,8 +15,8 @@ pub shareable service Store {
     fn write(key: str, json: str, expires_at: std.time.Timestamp);
 }
 
-/// How long a read may take. Neon suspends an idle database, and waking it can take several seconds: only a
-/// caller whose upstream site fails or is slow waits this long.
+/// How long a read may take. Neon suspends an idle database, and waking it can take several seconds. A caller
+/// only waits this long if its upstream site fails or is slow, or if it wants no fetch ([[Cache.find]]).
 priv const DEADLINE_MS: u64 = 1_500
 /// How long a read may take before the upstream site is asked as well. An awake database answers in
 /// less than 75 ms, connection included.
