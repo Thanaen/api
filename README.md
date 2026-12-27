@@ -1,34 +1,38 @@
 # Paniers de l'Adour API
 
-An ElysiaJS API that scrapes and serves structured data from [panierdeladour.com](https://www.panierdeladour.com), deployed on Vercel.
+An API that scrapes and serves structured data from [panierdeladour.com](https://www.panierdeladour.com) and [moncine-anglet.com](https://www.moncine-anglet.com), written in [Blood](https://blood-lang.org/) and deployed on Vercel.
+
+> [!WARNING]
+> Blood is an early pre-alpha. Its authors haven't had its TLS and cryptography audited, and advise against using them in production. This API uses them for every outgoing HTTPS request, including the ones that carry the database credentials.
 
 ## Development
+
+You need [Blood](https://github.com/anomalyco/blood#install) and Clang 16 or newer. Bun runs the end-to-end tests, the linter for TypeScript and the scripts of `package.json`.
 
 ```bash
 bun install
 bun run dev
 ```
 
-Open http://localhost:3000/ to see the result.
+Open http://localhost:3000/ to see the result. The server doesn't read `.env` files itself: use `bun --env-file=.env.local run dev` to pass it one.
 
 ## Build and deployment
 
-`bun run build` compiles the server to a native executable, `dist/server`, in two ahead-of-time steps (see `build.ts`):
-
-1. Elysia's AOT plugin generates the route handlers and validators.
-2. Bun's AOT compiler turns the app, its dependencies and the runtime into one executable without a JIT.
-
-The executable only runs on the platform that built it.
+`bun run build` compiles the server to a native executable, `dist/server`. It only runs on the platform that built it, and needs a CPU with AVX2 (Intel Haswell or AMD Zen, or newer).
 
 Vercel builds the `Dockerfile` and runs the image as a [container Function](https://vercel.com/docs/functions/runtimes/container). To run the same image locally:
 
 ```bash
 docker build --tag api .
 docker run --rm --publish 8080:80 api
-API_URL=http://localhost:8080 bun test test/app.test.ts
+API_URL=http://localhost:8080 bun test test/app.test.ts test/mcp.test.ts
 ```
 
-The Bun version is set in both `Dockerfile` and `packageManager` in `package.json`. Change them together: CI checks that they match.
+`package.blood` sets the Blood version. To change it:
+
+1. Update `toolchain` in `package.blood`.
+2. Run `blood pkg update` to update `package.lock`.
+3. Update the two checksums in `scripts/install-blood.sh`, which installs Blood in CI and in the image.
 
 ## Database
 
@@ -36,8 +40,8 @@ The Bun version is set in both `Dockerfile` and `packageManager` in `package.jso
 
 The API uses a two-tier caching strategy to minimize upstream scraping:
 
-1. **L1 — In-memory** (`src/cache.ts`): TTL-based `Map` cache. Fastest, but lost on every Vercel cold start.
-2. **L2 — Neon PostgreSQL** (`src/db/cache-repository.ts`): Persistent cache using Drizzle ORM over `@neondatabase/serverless`. Survives cold starts. Stores up to 4 historical entries per cache key. If it fails or takes more than 1.5 s, the API goes on without it.
+1. **L1 — In-memory** (`src/cache.blood`): TTL-based map. Fastest, but lost on every Vercel cold start.
+2. **L2 — Neon PostgreSQL** (`src/store.blood`): Persistent cache, over the SQL-over-HTTP endpoint of Neon (`src/neon.blood`). Survives cold starts. Stores up to 4 historical entries per cache key. If it fails or takes more than 1.5 s, the API goes on without it.
 3. **Upstream scrape**: Falls through to scraping when both caches miss.
 
 ### Environment Variables
@@ -71,31 +75,24 @@ To change the environments or the Sensitive option, open the database under _Sto
    docker compose up -d
    ```
 
-3. Push the schema:
+3. Create the tables:
    ```bash
-   DATABASE_URL=postgres://neon:npg@localhost:5432/neondb bunx drizzle-kit push
+   bun --env-file=.env.local run db:migrate
    ```
-
-> `bunx drizzle-kit` does **not** auto-load `.env.local` — pass `DATABASE_URL` explicitly or use `bun --env-file=.env.local x drizzle-kit push`.
 
 ### Migrations
 
-Schema is defined in `src/db/schema.ts`. Migrations live in `drizzle/` and are committed to git.
+Migrations are the SQL files of `migrations/`. `bun run db:migrate` applies the ones that the database has no record of, in the order of their names, each in one transaction.
 
-| Command               | Description                                                        |
-| --------------------- | ------------------------------------------------------------------ |
-| `bun run db:generate` | Generate a migration from schema changes (commit the result)       |
-| `bun run db:push`     | Push schema directly to the database (dev only, no migration file) |
-| `bun run db:migrate`  | Apply pending migrations (production)                              |
-| `bun run db:studio`   | Open Drizzle Studio for visual DB inspection                       |
+To change the schema, add a file with the next number, such as `0002_add_source.sql`. Put `--> statement-breakpoint` between two statements, because Neon runs one statement per query. Never edit a file that was applied: the record holds the hash of its content, so an edited file counts as a new one.
 
-After changing `src/db/schema.ts`, run `db:generate` and commit the resulting migration file.
+The records are in `drizzle.__drizzle_migrations`, the table of the tool that applied the first files.
 
 ### CI database testing
 
 CI's `test-db` job starts an empty Postgres container for each run, applies the
-migrations in `drizzle/`, then runs `bun run test:db`. It needs no secret and
-never connects to Neon. The app's driver sends queries over HTTP, so the job
+migrations in `migrations/`, then runs the Blood tests against it. It needs no
+secret and never connects to Neon. The API sends its queries over HTTP, so the job
 puts Neon's proxy in front of Postgres, using the
 [local-neon-http-proxy](https://github.com/TimoWilhelm/local-neon-http-proxy)
 image.
@@ -128,10 +125,11 @@ Vercel prunes their deployment.
 
 ## Testing
 
-| Command                    | What it covers                         | Requirements   |
-| -------------------------- | -------------------------------------- | -------------- |
-| `bun run test:unit`        | App, endpoints, MCP, cache and parsing | None           |
-| `bun run test:db`          | Database integration (CacheRepository) | `DATABASE_URL` |
-| `bun run test:integration` | Endpoint tests (live scraping)         | Network access |
+| Command                    | What it covers                                                       | Requirements    |
+| -------------------------- | -------------------------------------------------------------------- | --------------- |
+| `bun run test:unit`        | Blood tests: parsing, cache, routes and MCP, with stubbed sites      | None            |
+| `bun run test:server`      | The built server over HTTP: REST, the official MCP client, telemetry | `bun run build` |
+| `bun run test:db`          | The database cache. Empties the `cache` table                        | `DATABASE_URL`  |
+| `bun run test:integration` | Live scraping, and whether responses match the OpenAPI document      | Network access  |
 
-When `DATABASE_URL` is unset, `test/cache-repository.test.ts` is skipped so a plain `bun test` can still run in environments without Neon configured.
+`bun run check` type-checks and lints the Blood code. Without `DATABASE_URL`, the database test does nothing.

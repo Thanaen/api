@@ -1,0 +1,148 @@
+/// The database copy of the cache, which outlives the server process.
+///
+/// It is only a cache: when the database is slow or down, callers go on without it.
+namespace api
+
+pub struct StoredEntry {
+    pub json: str,
+    pub created_at: std.time.Timestamp,
+    pub expires_at: std.time.Timestamp,
+}
+
+pub shareable service Store {
+    /// The newest entry of `key` that hasn't expired.
+    fn read(key: str) -> Option<StoredEntry>;
+    fn write(key: str, json: str, expires_at: std.time.Timestamp);
+}
+
+/// Neon suspends an idle database, and waking it can take several seconds. That is longer than
+/// fetching the data again from the upstream site.
+priv const DEADLINE_MS: u64 = 1_500
+/// A write goes on after its caller stopped waiting, so that it survives the wake-up.
+priv const WRITE_TIMEOUT_MS: u64 = 20_000
+priv const PENDING_WRITES: u64 = 256
+
+pub layer Store.None: Store {
+    fn read(_key: str) -> Option<StoredEntry> { .None }
+    fn write(_key: str, _json: str, _expires_at: std.time.Timestamp) {}
+}
+
+/// Reads from `db`, and hands writes to [[perform_writes]] through `writes`.
+pub layer Store.Neon(db: api.neon.Database, writes: std.sync.Channel<PendingWrite>): Store
+    needs { http.Client, Telemetry, std.sys.Clock }
+{
+    fn read(key: str) -> Option<StoredEntry> { read_entry(db, key) }
+    fn write(key: str, json: str, expires_at: std.time.Timestamp) {
+        let done = std.sync.Shared.new(std.sync.WaitFlag.new())
+        defer std.sync.Shared.release(move done)
+        let pending = PendingWrite { key: key.clone(), json: json.clone(), expires_at, done: done.share() }
+        match move writes.try_send(move pending) {
+            .Ok(_) => {
+                let stored = done.with({ flag => flag.wait_timeout(DEADLINE_MS * 1_000_000) })
+                if !stored { record_timeout("write") }
+            },
+            .Err(refused) => match move refused {
+                .Full { item } | .Closed { item } => PendingWrite.release(move item),
+            },
+        }
+    }
+}
+
+/// An entry on its way to the database, and the flag its caller waits for.
+pub linear struct PendingWrite {
+    priv key: str,
+    priv json: str,
+    priv expires_at: std.time.Timestamp,
+    priv done: std.sync.Shared<std.sync.WaitFlag>,
+}
+
+pub fn PendingWrite.queue() -> std.sync.Channel<PendingWrite> { std.sync.Channel.new(PENDING_WRITES) }
+
+pub fn PendingWrite.release(move w: PendingWrite) {
+    let PendingWrite { done, .. } = move w
+    done.with({ flag => flag.notify_all() })
+    std.sync.Shared.release(move done)
+}
+
+/// Writes queued entries to `db` until `writes` is closed and empty.
+pub fn perform_writes(db: api.neon.Database, writes: std.sync.Channel<PendingWrite>) needs { http.Client, Telemetry } {
+    while move (try writes.recv()).ok() is .Some(pending) {
+        write_entry(db, pending)
+        PendingWrite.release(move pending)
+    }
+}
+
+/// Each write keeps this many entries of its key and deletes the older ones.
+priv const ENTRIES_PER_KEY: str = "4"
+
+priv fn write_entry(db: api.neon.Database, pending: PendingWrite) needs { http.Client, Telemetry } {
+    db.batch([
+        api.neon.Query {
+            query: "INSERT INTO cache (key, data, expires_at) VALUES ($1, $2::jsonb, $3::timestamptz)",
+            params: [pending.key.clone(), pending.json.clone(), api.calendar.iso_millis(pending.expires_at)],
+        },
+        api.neon.Query {
+            query: "DELETE FROM cache WHERE key = $1 AND id NOT IN (SELECT id FROM cache WHERE key = $1 ORDER BY created_at DESC LIMIT $2::int)",
+            params: [pending.key.clone(), ENTRIES_PER_KEY.clone()],
+        },
+    ], WRITE_TIMEOUT_MS) catch {
+        api.neon.QueryFailed { reason } => record_failure("write", reason),
+    }
+}
+
+@derive(std.Json)
+priv struct CacheRow {
+    data: str,
+    created_at: str,
+    expires_at: str,
+}
+
+priv fn read_entry(db: api.neon.Database, key: str) -> Option<StoredEntry>
+    needs { http.Client, Telemetry, std.sys.Clock }
+{
+    let timer = std.time.Timer.start()
+    let query = api.neon.Query {
+        query: """
+            SELECT data::text AS data,
+                   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+                   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS expires_at
+            FROM cache
+            WHERE key = $1 AND expires_at > now()
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+        params: [key.clone()],
+    }
+    try {
+        let rows = db.rows<CacheRow>(query, DEADLINE_MS)?
+        let .Some(row) = rows.get_view(0) else { return .None }
+        .Some(StoredEntry {
+            json: row.data.clone(),
+            created_at: std.time.parse_rfc3339(row.created_at)?,
+            expires_at: std.time.parse_rfc3339(row.expires_at)?,
+        })
+    } catch {
+        api.neon.QueryFailed { reason } => {
+            if timer.elapsed_ms() >= DEADLINE_MS { record_timeout("read") } else { record_failure("read", reason) }
+            .None
+        },
+        std.Malformed { .. } => {
+            record_failure("read", "a stored timestamp is unreadable")
+            .None
+        },
+    }
+}
+
+priv fn record_failure(operation: str, reason: str) needs { Telemetry } {
+    Telemetry.record_exception("QueryFailed", reason, ExceptionContext { operation: operation.clone() })
+}
+
+@derive(std.Json)
+priv struct TimeoutProperties {
+    operation: str,
+    deadline_ms: u64 = DEADLINE_MS,
+}
+
+priv fn record_timeout(operation: str) needs { Telemetry } {
+    Telemetry.record("db_cache_timeout", TimeoutProperties { operation: operation.clone() })
+}

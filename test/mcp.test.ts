@@ -2,7 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
-import app from "../src";
+import { serverUrl } from "./server";
+
+const endpoint = new URL("/mcp/", await serverUrl());
 
 const clients: Client[] = [];
 
@@ -18,11 +20,11 @@ function createClient(modern: boolean, origin?: string) {
   );
   clients.push(client);
 
-  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp/"), {
+  const transport = new StreamableHTTPClientTransport(endpoint, {
     fetch: (url, init) => {
       const request = new Request(url, init);
       if (origin) request.headers.set("origin", origin);
-      return app.handle(request).then((response) => {
+      return fetch(request).then((response) => {
         responses.push(response.clone());
         return response;
       });
@@ -57,30 +59,28 @@ describe("MCP transport", () => {
   });
 
   test("ends notification streams at once with a completion result", async () => {
-    const response = await app.handle(
-      new Request("http://test.local/mcp/", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-          "mcp-protocol-version": "2026-07-28",
-          "mcp-method": "subscriptions/listen",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 7,
-          method: "subscriptions/listen",
-          params: {
-            notifications: { toolsListChanged: true },
-            _meta: {
-              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-              "io.modelcontextprotocol/clientInfo": { name: "test", version: "1.0.0" },
-              "io.modelcontextprotocol/clientCapabilities": {},
-            },
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "subscriptions/listen",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "subscriptions/listen",
+        params: {
+          notifications: { toolsListChanged: true },
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { name: "test", version: "1.0.0" },
+            "io.modelcontextprotocol/clientCapabilities": {},
           },
-        }),
+        },
       }),
-    );
+    });
     expect(response.status).toBe(200);
 
     // Reading the whole body only finishes if the server closes the stream.
@@ -110,23 +110,21 @@ describe("MCP transport", () => {
   });
 
   test.each(["GET", "DELETE"])("rejects session-oriented %s requests", async (method) => {
-    const response = await app.handle(new Request("http://test.local/mcp/", { method }));
+    const response = await fetch(endpoint, { method });
 
     expect(response.status).toBe(405);
     expect(response.headers.get("allow")).toBe("POST, OPTIONS");
   });
 
   test("accepts a modern browser CORS preflight", async () => {
-    const response = await app.handle(
-      new Request("http://test.local/mcp/", {
-        method: "OPTIONS",
-        headers: {
-          origin: "https://thanaen.dev",
-          "access-control-request-method": "POST",
-          "access-control-request-headers": "content-type,mcp-protocol-version,mcp-method,mcp-name",
-        },
-      }),
-    );
+    const response = await fetch(endpoint, {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://thanaen.dev",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type,mcp-protocol-version,mcp-method,mcp-name",
+      },
+    });
 
     expect(response.status).toBe(204);
     expect(response.headers.get("access-control-allow-origin")).toBe("https://thanaen.dev");
@@ -136,16 +134,14 @@ describe("MCP transport", () => {
   });
 
   test("rejects untrusted browser origins", async () => {
-    const preflight = await app.handle(
-      new Request("http://test.local/mcp/", {
-        method: "OPTIONS",
-        headers: {
-          origin: "https://evil.example",
-          "access-control-request-method": "POST",
-          "access-control-request-headers": "content-type,mcp-protocol-version,mcp-method,mcp-name",
-        },
-      }),
-    );
+    const preflight = await fetch(endpoint, {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://evil.example",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type,mcp-protocol-version,mcp-method,mcp-name",
+      },
+    });
 
     expect(preflight.status).toBe(403);
     expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
@@ -170,30 +166,26 @@ describe("MCP transport", () => {
     "null",
     "",
   ])("rejects malformed browser origin %s", async (origin) => {
-    const response = await app.handle(
-      new Request("http://test.local/mcp/", {
-        method: "OPTIONS",
-        headers: {
-          origin,
-          "access-control-request-method": "POST",
-        },
-      }),
-    );
+    const response = await fetch(endpoint, {
+      method: "OPTIONS",
+      headers: {
+        origin,
+        "access-control-request-method": "POST",
+      },
+    });
 
     expect(response.status).toBe(403);
     expect(response.headers.get("access-control-allow-origin")).toBeNull();
 
-    const post = await app.handle(
-      new Request("http://test.local/mcp/", {
-        method: "POST",
-        headers: {
-          origin,
-          "content-type": "application/json",
-          "mcp-protocol-version": "2026-07-28",
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", params: {} }),
-      }),
-    );
+    const post = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        origin,
+        "content-type": "application/json",
+        "mcp-protocol-version": "2026-07-28",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", params: {} }),
+    });
 
     expect(post.status).toBe(403);
     expect(post.headers.get("access-control-allow-origin")).toBeNull();

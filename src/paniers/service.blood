@@ -1,0 +1,61 @@
+/// The seasonal baskets of panierdeladour.com.
+namespace api
+
+pub shareable service Paniers {
+    /// The baskets on sale.
+    fn list() -> Cached<Vec<api.paniers.PanierSummary>> fails { Unavailable };
+    /// The basket on sale with this id.
+    fn find(id: u64) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable };
+}
+
+pub layer Paniers.Live: Paniers needs { http.Client, Store, Telemetry, std.sys.Clock } {
+    let listings: Cache<Vec<api.paniers.PanierSummary>> = Cache.new()
+    defer release_listings(move listings)
+    let details: Cache<api.paniers.PanierDetail> = Cache.new()
+    defer release_details(move details)
+
+    fn list() -> Cached<Vec<api.paniers.PanierSummary>> fails { Unavailable } {
+        listings.get_or_load("paniers:list", { => try api.paniers.fetch_listing() })?
+    }
+
+    fn find(id: u64) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable } {
+        let listing = listings.get_or_load("paniers:list", { => try api.paniers.fetch_listing() })?
+        let .Some(i) = listing.content.data.find_index({ panier => panier.id == id }) else { return .None }
+        let url = listing.content.data[i].url.clone()
+        .Some(details.get_or_load("paniers:detail:$id", { => try api.paniers.fetch_detail(id, url) })?)
+    }
+}
+
+// A layer's cleanup step can't call a generic function.
+priv fn release_listings(move listings: Cache<Vec<api.paniers.PanierSummary>>) { listings.release() }
+priv fn release_details(move details: Cache<api.paniers.PanierDetail>) { details.release() }
+
+namespace api.paniers
+
+priv const LISTING_PATH: str = "/5-les-paniers-de-saison"
+
+priv fn site() -> api.Upstream { api.Upstream { name: "panierdeladour", origin: "https://www.panierdeladour.com" } }
+
+/// The site publishes new baskets on Saturdays.
+priv fn next_baskets() -> std.time.Timestamp needs { std.sys.Clock } {
+    api.calendar.next_weekly(std.sys.Clock.wall(), .Sat, 1)
+}
+
+priv fn fetch_listing() -> api.Fresh<Vec<PanierSummary>>
+    needs { http.Client, api.Telemetry, std.sys.Clock } fails { api.Unavailable }
+{
+    let listing = parse_listing(site().fetch("${site().origin}$LISTING_PATH")?)?
+    // One basket without a readable price must not take the others down.
+    for unpriced in listing.skipped { api.Telemetry.record("panier_skipped", unpriced) }
+    let complete = listing.skipped.is_empty()
+    api.Fresh {
+        data: listing.paniers,
+        expires_at: if complete { next_baskets() } else { api.incomplete_expiry(std.sys.Clock.wall()) },
+    }
+}
+
+priv fn fetch_detail(id: u64, url: str) -> api.Fresh<PanierDetail>
+    needs { http.Client, api.Telemetry, std.sys.Clock } fails { api.Unavailable }
+{
+    api.Fresh { data: parse_detail(site().fetch(url)?, id)?, expires_at: next_baskets() }
+}

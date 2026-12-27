@@ -1,17 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import app from "../src";
+import { serverUrl } from "./server";
 
-// Runs in process by default. Set API_URL to run the same checks against a
-// deployed server, such as the compiled binary or its container.
-const apiUrl = process.env.API_URL;
-
-async function request(path: string, init?: RequestInit): Promise<Response> {
-  if (apiUrl) return fetch(new URL(path, apiUrl), { redirect: "manual", ...init });
-  // autoHead() registers its routes asynchronously.
-  await app.modules;
-  return app.handle(new Request(new URL(path, "http://test.local"), init));
-}
+const url = await serverUrl();
+const request = (path: string, init?: RequestInit) =>
+  fetch(new URL(path, url), { redirect: "manual", ...init });
 
 describe("app", () => {
   test("redirects the root to the website", async () => {

@@ -1,0 +1,167 @@
+/// How a request says which protocol revision it follows.
+///
+/// Since revision 2026-07-28 there is no handshake: each request carries its revision and its client in
+/// `params._meta`, and repeats part of its body in headers so that proxies can route it.
+namespace api.mcp
+
+priv const MODERN_VERSION: str = "2026-07-28"
+/// The revisions that start with an `initialize` handshake, newest first.
+priv const LEGACY_VERSIONS: [str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"]
+
+priv const VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
+priv const CLIENT_KEY: str = "io.modelcontextprotocol/clientInfo"
+priv const CAPABILITIES_KEY: str = "io.modelcontextprotocol/clientCapabilities"
+
+/// The headers that MCP defines for a request.
+pub struct Headers {
+    version: Option<str>,
+    method: Option<str>,
+    name: Option<str>,
+}
+
+pub fn Headers.of(req: http.Request) -> Headers {
+    Headers {
+        version: req.header("mcp-protocol-version"),
+        method: req.header("mcp-method"),
+        name: req.header("mcp-name"),
+    }
+}
+
+/// Whether the version header names a revision without a handshake. Revisions are dates.
+pub fn Headers.modern(headers: Headers) -> bool {
+    let .Some(version) = headers.version else { return false }
+    version >= MODERN_VERSION
+}
+
+/// Whether the body of `call` names its revision.
+pub fn Call.names_version(call: Call) -> bool {
+    let .Some(meta) = call.param("_meta") else { return false }
+    member(meta, VERSION_KEY) is .Some(_)
+}
+
+/// Whether `call` follows a revision without a handshake. Fails when it claims to but breaks its rules.
+pub fn Call.is_modern(call: Call, headers: Headers) -> bool fails { Failure } {
+    if !call.names_version() {
+        if !headers.modern() { return false }
+        if call.method == "initialize" {
+            fail mismatch(headers.version, "an initialize request (legacy handshake) was sent with a modern MCP-Protocol-Version header")
+        }
+        fail missing_envelope(call, headers.version ?? "")
+    }
+    let version = check_envelope(call.param("_meta") ?? .Null)?
+    match headers.version {
+        .None => fail mismatch(.None, "the body envelope names protocol version $version but the required MCP-Protocol-Version header is absent"),
+        .Some(named) => if named != version {
+            fail mismatch(headers.version, "the body envelope names protocol version $version but the MCP-Protocol-Version header names $named")
+        },
+    }
+    if version != MODERN_VERSION { fail unsupported_version(version) }
+    match headers.method {
+        .None => fail mismatch(.None, "the body names method ${call.method} but the required Mcp-Method header is absent"),
+        .Some(named) => if named != call.method {
+            fail mismatch(headers.method, "the body names method ${call.method} but the Mcp-Method header names $named")
+        },
+    }
+    check_name(call, headers.name)?
+    true
+}
+
+/// Checks that the header of a tool call names the same tool as its body.
+priv fn check_name(call: Call, header: Option<str>) fails { Failure } {
+    if call.method != "tools/call" { return }
+    let .Some(name) = as_text(call.param("name")) else { return }
+    let body = "the body carries params.name=${text(name).encode()}"
+    let .Some(named) = header else { fail mismatch(.None, "$body but the required Mcp-Name header is absent") }
+    if decoded_header(named) != name {
+        fail mismatch(header, "$body but the Mcp-Name header names ${text(named).encode()}")
+    }
+}
+
+/// Clients write names that don't fit in a header as `=?base64?...?=`.
+priv fn decoded_header(value: str) -> str {
+    let prefix = "=?base64?"
+    let suffix = "?="
+    if !value.starts_with(prefix) || !value.ends_with(suffix) || value.len() < prefix.len() + suffix.len() {
+        return value.clone()
+    }
+    try {
+        let bytes = std.enc.base64_decode_vec(value[prefix.len()..value.len() - suffix.len()], .Standard)?
+        std.text.from_utf8_lossy(bytes)
+    } catch {
+        std.Malformed { .. } => value.clone(),
+    }
+}
+
+/// The revision that `meta` names, once everything else it must hold is there.
+priv fn check_envelope(meta: std.json.Value) -> str fails { Failure } {
+    let version = member(meta, VERSION_KEY)
+    let .Some(named) = as_text(version) else { fail bad_envelope(VERSION_KEY, wrong_input("string", version)) }
+    if member(meta, CLIENT_KEY) is .Some(client) {
+        if !client.is_object() { fail bad_envelope(CLIENT_KEY, wrong_input("object", .Some(client))) }
+        for key in ["name", "version"] {
+            let given = member(client, key)
+            if as_text(given) is .None { fail bad_envelope("$CLIENT_KEY.$key", wrong_input("string", given)) }
+        }
+    }
+    let .Some(capabilities) = member(meta, CAPABILITIES_KEY) else { fail bad_envelope(CAPABILITIES_KEY, "missing") }
+    if !capabilities.is_object() { fail bad_envelope(CAPABILITIES_KEY, wrong_input("object", .Some(capabilities))) }
+    named
+}
+
+priv fn wrong_input(expected: str, given: Option<std.json.Value>) -> str {
+    "Invalid input: expected $expected, received ${type_name(given)}"
+}
+
+priv fn bad_envelope(key: str, problem: str) -> Failure {
+    let details = std.json.object()
+    details.push("key", text(key))
+    details.push("problem", text(problem))
+    Failure {
+        code: INVALID_PARAMS,
+        message: "Invalid _meta envelope for protocol revision $MODERN_VERSION: $key: $problem",
+        data: .Some(nested("envelope", details.finish())),
+    }
+}
+
+priv fn missing_envelope(call: Call, version: str) -> Failure {
+    let missing: Vec<str> = []
+    match call.param("_meta") {
+        .Some(meta) => if meta.is_object() {
+            for key in [VERSION_KEY, CAPABILITIES_KEY] { if member(meta, key) is .None { missing.push(key.clone()) } }
+        },
+        .None => {},
+    }
+    if missing.is_empty() { missing.push("_meta") }
+    let details = std.json.object()
+    details.push("missing", value_of(missing))
+    Failure {
+        code: INVALID_PARAMS,
+        message: "Invalid params: the MCP-Protocol-Version header names protocol revision $version, but the request is missing the required per-request envelope key(s): ${std.text.join(missing, ", ")}",
+        data: .Some(nested("envelope", details.finish())),
+    }
+}
+
+priv fn mismatch(header: Option<str>, body: str) -> Failure {
+    let details = std.json.object()
+    details.push("header", text(header ?? "(missing)"))
+    details.push("body", text(body))
+    Failure {
+        code: HEADER_MISMATCH,
+        message: "Bad Request: the request headers and body disagree: $body",
+        data: .Some(nested("mismatch", details.finish())),
+    }
+}
+
+priv fn unsupported_version(version: str) -> Failure {
+    let details = std.json.object()
+    details.push("supported", value_of([MODERN_VERSION.clone()].to_vec()))
+    details.push("requested", text(version))
+    Failure { code: UNSUPPORTED_VERSION, message: "Unsupported protocol version: $version", data: .Some(details.finish()) }
+}
+
+/// `{ key: value }`.
+priv fn nested(key: str, value: std.json.Value) -> std.json.Value {
+    let outer = std.json.object()
+    outer.push(key, value)
+    outer.finish()
+}

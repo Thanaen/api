@@ -1,0 +1,218 @@
+/// The HTTP interface: which address answers what.
+namespace api
+
+/// What answers a request.
+@derive(Copy, Eq)
+priv enum Endpoint { Home, Docs, OpenApi, Paniers, Panier, Movies, Movie, Mcp }
+
+/// Every address. The router knows a route by its place in this list. It takes `/a` and `/a/` for two
+/// addresses, and both have always worked.
+priv const ROUTES: [(str, Endpoint); 15] = [
+    ("/", .Home),
+    ("/openapi", .Docs),
+    ("/openapi/", .Docs),
+    ("/openapi/json", .OpenApi),
+    ("/openapi/json/", .OpenApi),
+    ("/paniersdeladour/paniers", .Paniers),
+    ("/paniersdeladour/paniers/", .Paniers),
+    ("/paniersdeladour/paniers/{id}", .Panier),
+    ("/paniersdeladour/paniers/{id}/", .Panier),
+    ("/moncine/movies", .Movies),
+    ("/moncine/movies/", .Movies),
+    ("/moncine/movies/{id}", .Movie),
+    ("/moncine/movies/{id}/", .Movie),
+    ("/mcp", .Mcp),
+    ("/mcp/", .Mcp),
+]
+
+/// Whether answering can wait for an upstream site or for the database.
+priv fn Endpoint.blocks(endpoint: Endpoint) -> bool {
+    match endpoint {
+        .Home | .Docs | .OpenApi => false,
+        .Paniers | .Panier | .Movies | .Movie | .Mcp => true,
+    }
+}
+
+/// Registers every address, with `blocking` as the body plan of the ones that can wait.
+priv fn add_routes(mut b: http.RouterBuilder, blocking: http.BodyPlan) fails { http.RouteConflict } {
+    for id in 0..ROUTES.len() {
+        let (pattern, endpoint) = ROUTES[id]
+        let method: http.Method = if endpoint is .Mcp { .Post } else { .Get }
+        b.add_with_plan(method, pattern, id.to_u32(), if endpoint.blocks() { blocking } else { .Discard })?
+    }
+}
+
+/// What `req` asks for, or `None` when no address takes its method.
+priv fn endpoint_of(req: http.Request) -> Option<Endpoint> {
+    let id = req.route_id().to_u64()
+    if id < ROUTES.len() { .Some(ROUTES[id].1) } else { .None }
+}
+
+/// The answer to `req`, recorded in telemetry.
+priv fn respond(meta: http.RequestMeta, req: http.Request) -> http.Response
+    needs { Paniers, Cinema, Telemetry, std.sys.Clock }
+{
+    let path = std.text.from_utf8_lossy(req.path())
+    let to_mcp = path == "/mcp" || path == "/mcp/"
+    // The REST API is public and has no credentials, so any website may read it. MCP checks origins itself.
+    let response = if to_mcp { api.mcp.respond(req) } else {
+        answer(req).with_header("access-control-allow-origin", "*")
+    }
+    let route = match req.route_pattern() {
+        .Some(pattern) => std.text.replace(std.text.replace(pattern.to_owned(), "{", ":"), "}", ""),
+        .None => path.clone(),
+    }
+    Telemetry.record("api_request", ApiRequest {
+        route,
+        path,
+        method: http.method_name(req.method()),
+        status_code: response.status,
+        duration_ms: (std.sys.Clock.now() - std.num.min(meta.start_ns, std.sys.Clock.now())) / 1_000_000,
+        source: if to_mcp { "mcp" } else { "rest" },
+        user_agent: req.header("user-agent") ?? "",
+    }, person_of(client_address(req)))
+    response
+}
+
+@derive(std.Json)
+priv struct ApiRequest {
+    route: str,
+    path: str,
+    method: str,
+    status_code: u16,
+    duration_ms: u64,
+    source: str,
+    @std.Json(rename: "$$useragent") user_agent: str,
+}
+
+/// The address of the client as the proxy in front of the server gives it.
+priv fn client_address(req: http.Request) -> Option<str> {
+    if req.header("x-forwarded-for") is .Some(forwarded) {
+        let end = std.text.find(forwarded, ",") ?? forwarded.len()
+        let first = trimmed(forwarded[..end])
+        if first != "" { return .Some(first) }
+    }
+    req.header("x-real-ip")
+}
+
+priv fn answer(req: http.Request) -> http.Response needs { Paniers, Cinema, std.sys.Clock } {
+    if req.method() is .Options { return preflight() }
+    let .Some(endpoint) = endpoint_of(req) else { return not_found() }
+    match endpoint {
+        .Home => http.Response.empty(302).with_header("location", "https://thanaen.dev"),
+        .Docs => http.Response.text(200, api.openapi.PAGE.clone()).with_content_type("text/html; charset=utf8"),
+        .OpenApi => http.Response.text(200, api.openapi.DOCUMENT.clone()).with_content_type(JSON_TYPE),
+        .Paniers => data(try Paniers.list()),
+        .Panier => panier(req.param(0) ?? ""),
+        .Movies => data(try Cinema.list()),
+        .Movie => found(try Cinema.find(decoded(req.param(0) ?? "")), "Movie not found"),
+        .Mcp => not_found(),
+    }
+}
+
+priv fn preflight() -> http.Response {
+    http.Response.no_content()
+        .with_header("access-control-allow-methods", "GET, HEAD, OPTIONS")
+        .with_header("access-control-allow-headers", "*")
+        .with_header("access-control-max-age", "86400")
+}
+
+priv fn not_found() -> http.Response {
+    http.Response.text(404, "NOT_FOUND").with_content_type("text/plain;charset=utf-8")
+}
+
+priv const JSON_TYPE: str = "application/json;charset=utf-8"
+
+priv fn json<T: std.Json>(status: u16, value: T) -> http.Response {
+    http.Response.json(status, value).with_content_type(JSON_TYPE)
+}
+
+@derive(std.Json)
+priv struct Message {
+    message: str,
+}
+
+priv fn refusal(status: u16, message: str) -> http.Response {
+    json(status, Message { message: message.clone() }).with_header("cache-control", "no-store")
+}
+
+priv fn data<T: std.Json>(outcome: Result<Cached<T>, Unavailable>) -> http.Response needs { std.sys.Clock } {
+    match outcome {
+        .Ok(cached) => cacheable(cached),
+        .Err(_) => unavailable(),
+    }
+}
+
+/// Like [[data]], for something that may not exist.
+priv fn found<T: std.Json>(outcome: Result<Option<Cached<T>>, Unavailable>, missing: str) -> http.Response
+    needs { std.sys.Clock }
+{
+    match outcome {
+        .Ok(.Some(cached)) => cacheable(cached),
+        .Ok(.None) => refusal(404, missing),
+        .Err(_) => unavailable(),
+    }
+}
+
+/// A response that shared caches, such as the CDN, may keep as long as its data.
+priv fn cacheable<T: std.Json>(cached: Cached<T>) -> http.Response needs { std.sys.Clock } {
+    let left = std.num.max(cached.expires_at.ns - std.sys.Clock.wall().ns, 0) / 1_000_000_000
+    json(200, cached.content)
+        .with_header("cache-control", "public, max-age=300, s-maxage=$left, stale-while-revalidate=3600")
+}
+
+priv fn unavailable() -> http.Response { refusal(502, "Failed to fetch upstream data") }
+
+/// `segment` without percent-encoding, or as it is when that is malformed.
+priv fn decoded(segment: str) -> str {
+    let text = ""
+    if (try std.url.decode_segment(segment, mut text)) is .Err(_) { return segment.clone() }
+    text
+}
+
+@derive(std.Json)
+priv struct InvalidParameters {
+    @std.Json(rename: "type") kind: str = "validation",
+    on: str = "params",
+    found: PanierParameters,
+}
+
+@derive(std.Json)
+priv struct PanierParameters {
+    id: str,
+}
+
+priv fn panier(segment: str) -> http.Response needs { Paniers, std.sys.Clock } {
+    let id = decoded(segment)
+    match panier_id(id) {
+        .Listed(number) => found(try Paniers.find(number), "Panier not found"),
+        .Unlisted => refusal(404, "Panier not found"),
+        .NotANumber => json(422, InvalidParameters { found: PanierParameters { id } }),
+    }
+}
+
+/// How a client names a basket.
+@derive(Copy, Eq, Show)
+priv enum PanierId {
+    /// An id that a basket can have.
+    Listed(u64),
+    /// A number that no basket has, such as `-1` or `1.5`.
+    Unlisted,
+    NotANumber,
+}
+
+priv fn panier_id(text: str) -> PanierId {
+    let digits: view str = if text.starts_with("-") || text.starts_with("+") { text[1..] } else { text }
+    let dot = (try std.text.find(digits, ".")).ok()
+    let whole: view str = digits[..dot ?? digits.len()]
+    let fraction: view str = if dot is .Some(at) { digits[at + 1..] } else { "0" }
+    if !all_digits(whole) || !all_digits(fraction) { return .NotANumber }
+    if text.starts_with("-") || fraction.skip_bytes(0, { b => b == '0' }) < fraction.len() { return .Unlisted }
+    let number: Option<u64> = try std.text.parse_u64(whole)
+    match number {
+        .Some(id) => .Listed(id),
+        .None => .Unlisted,
+    }
+}
+
+priv fn all_digits(text: str) -> bool { text != "" && text.skip_bytes(0, { b => b >= '0' && b <= '9' }) == text.len() }

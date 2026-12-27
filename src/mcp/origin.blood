@@ -1,0 +1,50 @@
+/// Which websites may call the MCP endpoint from a browser.
+namespace api.mcp
+
+priv const TRUSTED_HOSTS: [str; 6] = [
+    "localhost", "127.0.0.1", "[::1]", "api.thanaen.dev", "thanaen.dev", "www.thanaen.dev",
+]
+
+/// What the `Origin` header of a request says about its sender.
+@derive(Eq, Show)
+pub enum Origin {
+    /// Not a browser, or one on the same site.
+    Absent,
+    Trusted(str),
+    Untrusted { host: str },
+    /// Not what a browser sends: an origin is a scheme, a host and a port that isn't the default one.
+    Malformed,
+}
+
+pub fn Origin.of(header: Option<str>) -> Origin {
+    let .Some(origin) = header else { return .Absent }
+    let .Some(host) = canonical_host(origin) else { return .Malformed }
+    for trusted in TRUSTED_HOSTS { if host == trusted { return .Trusted(origin.clone()) } }
+    .Untrusted { host }
+}
+
+/// The host of `origin` when it is written the one way browsers write it.
+priv fn canonical_host(origin: str) -> Option<str> {
+    let scheme = if origin.starts_with("https://") { "https://" } else { "http://" }
+    if !origin.starts_with(scheme) { return .None }
+    let rest = origin[scheme.len()..].clone()
+    let host_end = if rest.starts_with("[") {
+        let end = rest.skip_bytes(1, { b => b == ':' || b == '.' || is_hexadecimal(b) })
+        if end >= rest.len() || rest.byte(end) != ']' { return .None }
+        end + 1
+    } else {
+        rest.skip_bytes(0, { b => b == '-' || b == '.' || b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' })
+    }
+    if host_end == 0 { return .None }
+    if host_end < rest.len() {
+        if rest.byte(host_end) != ':' { return .None }
+        let port = rest[host_end + 1..].clone()
+        let number: Option<u64> = try std.text.parse_u64(port)
+        let .Some(n) = number else { return .None }
+        let default_port: u64 = if scheme == "https://" { 443 } else { 80 }
+        if n > 65535 || n == default_port || "$n" != port { return .None }
+    }
+    .Some(rest[..host_end].clone())
+}
+
+priv fn is_hexadecimal(b: u8) -> bool { b >= '0' && b <= '9' || b >= 'a' && b <= 'f' }

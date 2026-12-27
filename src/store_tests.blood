@@ -1,0 +1,50 @@
+namespace api
+
+/// The database of `DATABASE_URL`, whose `cache` table these tests empty.
+priv fn scratch_database() -> Option<api.neon.Database> needs { std.sys.Env, std.sys.Stdio } fails { BadSetting } {
+    let settings = Settings.from_env()?
+    if settings.database is .None { std.sys.Stdio.eprintln("not tested: DATABASE_URL is not set") }
+    settings.database
+}
+
+priv const LOCAL: http.ClientReactorConfig = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+priv const PATIENCE_MS: u64 = 20_000
+
+@derive(Eq, Show, std.Json)
+priv struct Count {
+    entries: str,
+}
+
+test "the database returns the newest entry of a key and keeps four" {
+    provide { std.sys.Host } {
+        let .Some(db) = scratch_database()? else { return }
+        provide { http.DnsLookup, std.tasks.PoolTasks } {
+            provide { http.Client.Reactor(LOCAL), Telemetry.None } {
+                db.batch([api.neon.Query { query: "DELETE FROM cache" }], PATIENCE_MS)?
+                let now = std.sys.Clock.wall()
+                let later = std.time.parse_rfc3339("2100-01-02T03:04:05.678Z")?
+                let writes = PendingWrite.queue()
+                let (missing, newest, expired, other) = scope {
+                    let writer = fork { perform_writes(db, writes) }
+                    let reads = provide { Store.Neon(db, writes) } {
+                        let missing = Store.read("key")
+                        Store.write("other", "\"alone\"", later)
+                        for version in 0..5 { Store.write("key", "{\"version\":$version}", later) }
+                        Store.write("expired", "1", now)
+                        (missing, Store.read("key"), Store.read("expired"), Store.read("other"))
+                    }
+                    writes.close()
+                    writer.join_ok()
+                    reads
+                }
+                writes.close_drain({ move pending => PendingWrite.release(move pending) })
+                assert missing is .None && expired is .None && other is .Some(_)
+                let .Some(entry) = newest else { assert false; return }
+                assert std.json.Value.parse(entry.json)? == std.json.Value.parse("{\"version\":4}")?
+                assert entry.expires_at == later
+                let kept = db.rows<Count>(api.neon.Query { query: "SELECT count(*)::text AS entries FROM cache WHERE key = 'key'" }, PATIENCE_MS)?
+                assert kept == [Count { entries: "4" }]
+            }
+        }
+    }
+}

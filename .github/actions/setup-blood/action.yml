@@ -1,0 +1,9 @@
+name: Set up Blood
+description: Install the Blood release that package.blood names, and add it to PATH.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        bash scripts/install-blood.sh "$RUNNER_TEMP/blood"
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"

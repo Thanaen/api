@@ -1,0 +1,32 @@
+/// The baskets of panierdeladour.com, as the API returns them.
+namespace api.paniers
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PanierSummary {
+    pub id: u64,
+    pub name: str,
+    pub price: api.Price,
+    pub url: str,
+    pub image_url: str,
+}
+
+/// A product in a basket.
+@derive(Eq, std.Json)
+pub struct CompositionItem {
+    pub name: str,
+    pub origin: str,
+}
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PanierDetail {
+    pub id: u64,
+    pub name: str,
+    pub price: api.Price,
+    pub description: str,
+    pub weight: str,
+    pub servings: str,
+    pub image_url: str,
+    pub composition: Vec<CompositionItem>,
+}

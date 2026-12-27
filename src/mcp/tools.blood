@@ -1,0 +1,214 @@
+/// The tools that MCP clients can call.
+///
+/// They return the same data as the REST API: keep their descriptions in step with it.
+namespace api.mcp
+
+@derive(Copy, Eq)
+priv enum Tool { ListPaniers, GetPanierDetail, ListCinemaMovies, GetCinemaMovieDetail }
+
+priv const TOOLS: [Tool; 4] = [.ListPaniers, .GetPanierDetail, .ListCinemaMovies, .GetCinemaMovieDetail]
+
+priv fn Tool.name(tool: Tool) -> str {
+    match tool {
+        .ListPaniers => "list_paniers",
+        .GetPanierDetail => "get_panier_detail",
+        .ListCinemaMovies => "list_cinema_movies",
+        .GetCinemaMovieDetail => "get_cinema_movie_detail",
+    }
+}
+
+priv fn Tool.description(tool: Tool) -> str {
+    match tool {
+        .ListPaniers => "List all seasonal baskets from panierdeladour.com with name, price, and image. Baskets without a readable price are left out. Includes a lastUpdated timestamp.",
+        .GetPanierDetail => "Get full detail for a seasonal basket by ID, including composition and origin of items. Includes a lastUpdated timestamp.",
+        .ListCinemaMovies => "List all movies currently showing at Mon Ciné Anglet cinema, with full details including title, genres, synopsis, casting, direction, production, poster, release date, runtime, and a direct URL to the movie page. Includes a lastUpdated timestamp.",
+        .GetCinemaMovieDetail => "Get full details for a movie currently showing, by ID, including synopsis, casting, direction, production studio, and a direct URL to the movie page. Includes a lastUpdated timestamp.",
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ToolDefinition {
+    name: str,
+    description: str,
+    input_schema: InputSchema,
+}
+
+@derive(std.Json)
+priv struct InputSchema {
+    @std.Json(rename: "$$schema", omit_empty) schema: Option<str>,
+    @std.Json(rename: "type") kind: str = "object",
+    properties: InputProperties,
+    @std.Json(omit_empty) required: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct InputProperties {
+    @std.Json(omit_empty) id: Option<Property>,
+}
+
+@derive(std.Json)
+priv struct Property {
+    @std.Json(rename: "type") kind: str,
+    description: str,
+}
+
+/// The one argument of `tool`, always named `id`.
+priv fn Tool.argument(tool: Tool) -> Option<Property> {
+    match tool {
+        .ListPaniers | .ListCinemaMovies => .None,
+        .GetPanierDetail => .Some(Property { kind: "number", description: "The basket product ID" }),
+        .GetCinemaMovieDetail => .Some(Property { kind: "string", description: "The movie ID" }),
+    }
+}
+
+priv fn Tool.definition(tool: Tool) -> ToolDefinition {
+    let argument = tool.argument()
+    let takes_id = argument is .Some(_)
+    ToolDefinition {
+        name: tool.name(),
+        description: tool.description(),
+        input_schema: InputSchema {
+            schema: if takes_id { .Some("https://json-schema.org/draft/2020-12/schema") } else { .None },
+            properties: InputProperties { id: argument },
+            required: if takes_id { ["id"] } else { [] },
+        },
+    }
+}
+
+priv fn tool_definitions() -> std.json.Value {
+    let definitions: Vec<ToolDefinition> = [tool.definition() for tool in TOOLS]
+    value_of(definitions)
+}
+
+/// `data` as a JSON value.
+priv fn value_of<T: std.Json>(data: T) -> std.json.Value {
+    // Encoded data is always valid JSON.
+    std.json.Value.parse(std.json.encode(data)) ?? .Null
+}
+
+/// What a tool answers: text for the model.
+pub struct ToolAnswer {
+    text: str,
+    is_error: bool,
+}
+
+priv fn ToolAnswer.refusal(text: str) -> ToolAnswer { ToolAnswer { text: text.clone(), is_error: true } }
+
+pub fn ToolAnswer.into_result(answer: ToolAnswer) -> std.json.ObjectBuilder {
+    let part = std.json.object()
+    part.push("type", text("text"))
+    part.push("text", text(answer.text))
+    let content: Vec<std.json.Value> = [part.finish()]
+    let result = std.json.object()
+    result.push("content", value_of(content))
+    if answer.is_error { result.push("isError", .Bool { value: true }) }
+    result
+}
+
+priv fn call_tool(call: Call) -> ToolAnswer
+    needs { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock } fails { Failure }
+{
+    let name = call.param("name")
+    let .Some(wanted) = as_text(name) else { fail wrong_type("tools/call", "name", "string", name) }
+    let arguments = call.param("arguments")
+    if arguments is .Some(given) && !given.is_object() { fail wrong_type("tools/call", "arguments", "record", arguments) }
+    let .Some(tool) = tool_named(wanted) else {
+        fail Failure { code: INVALID_PARAMS, message: "Tool $wanted not found" }
+    }
+    let id: Option<std.json.Value> = match arguments { .Some(given) => member(given, "id"), .None => .None }
+    if tool.argument() is .Some(expected) && type_name(id) != expected.kind {
+        return ToolAnswer.refusal(
+            "Input validation error: Invalid arguments for tool $wanted: id: Invalid input: expected ${expected.kind}, received ${type_name(id)}"
+        )
+    }
+    run_tool(tool, id)
+}
+
+/// Runs `tool`, whose `id` has the right type.
+priv fn run_tool(tool: Tool, id: Option<std.json.Value>) -> ToolAnswer
+    needs { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock }
+{
+    let timer = std.time.Timer.start()
+    let lookup = match tool {
+        .ListPaniers => listed(try api.Paniers.list()),
+        .GetPanierDetail => found(try find_panier(id), "Panier not found"),
+        .ListCinemaMovies => listed(try api.Cinema.list()),
+        .GetCinemaMovieDetail => found(try api.Cinema.find(as_text(id) ?? ""), "Movie not found"),
+    }
+    let usage = ToolCall {
+        tool: tool.name(),
+        resource_id: id.clone(),
+        success: lookup is .Found(_),
+        not_found: if lookup is .Missing(_) { .Some(true) } else { .None },
+        duration_ms: timer.elapsed_ms(),
+    }
+    api.Telemetry.record("mcp_tool_call", usage, api.MCP_CLIENT)
+    match lookup {
+        .Found(json) => ToolAnswer { text: json, is_error: false },
+        .Missing(message) => ToolAnswer.refusal(message),
+        .Failed(reason) => {
+            let context = api.ExceptionContext { tool: tool.name(), resource_id: match id { .Some(given) => given.encode(), .None => "" } }
+            api.Telemetry.record_exception("Unavailable", reason, move context, api.MCP_CLIENT)
+            ToolAnswer.refusal("Failed to fetch upstream data")
+        },
+    }
+}
+
+/// What a tool found.
+priv enum Lookup {
+    /// JSON for the model to read.
+    Found(str),
+    Missing(str),
+    Failed(str),
+}
+
+priv fn listed<T: std.Json>(outcome: Result<api.Cached<T>, api.Unavailable>) -> Lookup {
+    match outcome {
+        .Ok(cached) => .Found(std.json.encode_pretty(cached.content)),
+        .Err(api.Unavailable { reason }) => .Failed(reason.clone()),
+    }
+}
+
+priv fn found<T: std.Json>(outcome: Result<Option<api.Cached<T>>, api.Unavailable>, missing: str) -> Lookup {
+    match outcome {
+        .Ok(.Some(cached)) => .Found(std.json.encode_pretty(cached.content)),
+        .Ok(.None) => .Missing(missing.clone()),
+        .Err(api.Unavailable { reason }) => .Failed(reason.clone()),
+    }
+}
+
+priv fn find_panier(id: Option<std.json.Value>) -> Option<api.Cached<api.paniers.PanierDetail>>
+    needs { api.Paniers } fails { api.Unavailable }
+{
+    let .Some(given) = id else { return .None }
+    // Clients may write 1 as `1.0`.
+    let number = given.as_f64() ?? return .None
+    if number < 0.0 || number > 9007199254740991.0 || std.f64.floor(number) != number { return .None }
+    api.Paniers.find(number.to_u64())?
+}
+
+priv fn as_text(value: Option<std.json.Value>) -> Option<str> {
+    match value { .Some(given) => given.as_str(), .None => .None }
+}
+
+priv fn tool_named(name: str) -> Option<Tool> {
+    for tool in TOOLS { if tool.name() == name { return .Some(tool) } }
+    .None
+}
+
+priv fn wrong_type(method: str, parameter: str, expected: str, given: Option<std.json.Value>) -> Failure {
+    Failure {
+        code: INVALID_PARAMS,
+        message: "Invalid $method request: params.$parameter: Invalid input: expected $expected, received ${type_name(given)}",
+    }
+}
+
+@derive(std.Json)
+priv struct ToolCall {
+    tool: str,
+    @std.Json(omit_empty) resource_id: Option<std.json.Value>,
+    success: bool,
+    @std.Json(omit_empty) not_found: Option<bool>,
+    duration_ms: u64,
+}

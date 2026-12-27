@@ -1,0 +1,48 @@
+/// Dates the upstream sites publish on, and the timestamp format of the API.
+namespace api.calendar
+
+/// Data that expires sooner than this is kept for this long anyway.
+priv const SHORTEST_LIFETIME_NS: i64 = 60_000_000_000
+priv const NS_PER_SECOND: i64 = 1_000_000_000
+priv const DAY_SECONDS: i64 = 86_400
+
+/// `hour`:00 UTC on `date`.
+pub fn at_hour(date: std.time.Date, hour: u8) -> std.time.Timestamp {
+    let seconds = std.time.days_from_civil(date) * DAY_SECONDS + hour.to_i64() * 3_600
+    std.time.Timestamp { ns: seconds * NS_PER_SECOND }
+}
+
+/// The first `weekday` at `hour`:00 UTC after `now`, or a minute from `now` if that is later.
+pub fn next_weekly(now: std.time.Timestamp, weekday: std.time.Weekday, hour: u8) -> std.time.Timestamp {
+    let today = std.time.utc(now).date
+    let earliest = std.time.Timestamp { ns: now.ns + SHORTEST_LIFETIME_NS }
+    for offset: i64 in 0..8 {
+        let day = std.time.add_days(today, offset)
+        let reset = at_hour(day, hour)
+        if std.time.weekday(day) == weekday && reset.ns > now.ns {
+            return if reset.ns < earliest.ns { earliest } else { reset }
+        }
+    }
+    earliest
+}
+
+/// Today if it is a `weekday`, otherwise the last one before today.
+pub fn latest(now: std.time.Timestamp, weekday: std.time.Weekday) -> std.time.Date {
+    let today = std.time.utc(now).date
+    for back: i64 in 0..7 {
+        let day = std.time.add_days(today, -back)
+        if std.time.weekday(day) == weekday { return day }
+    }
+    today
+}
+
+/// `t` in UTC with exactly three decimals, such as `2026-03-28T10:30:00.000Z`.
+pub fn iso_millis(t: std.time.Timestamp) -> str {
+    let at = std.time.utc(t)
+    let whole = std.time.DateTime { date: at.date, time: std.time.TimeOfDay { nano: 0, ..at.time } }
+    let millis = (at.time.nano / 1_000_000).to_u64()
+    let out = "$whole."
+    std.text.push_u64_pad_start(mut out, millis, 3, std.text.Char('0'))
+    out.push("Z")
+    out
+}

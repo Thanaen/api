@@ -1,0 +1,73 @@
+/// How the HTTP server runs the API.
+namespace api
+
+/// Requests that may wait for upstream sites or for the database at once.
+priv const WORKERS: u64 = 64
+/// Requests queued for a worker or with one. The server answers 503 to the others.
+priv const MAX_IN_FLIGHT: u64 = 4_096
+/// An uncached request can chain two upstream fetches of up to 10 seconds each.
+priv const IDLE_MS: u64 = 60_000
+
+/// Answers at once what needs no waiting, and leaves the rest to `blocking`.
+pub layer Exchange.Api(blocking: http.BodyPlan): http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b, blocking)? }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(respond(meta, req))
+    }
+}
+
+layer WorkerHandler.Api: http.WorkerHandler needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(respond(meta, req))
+    }
+}
+
+/// Serves the API on `port` until one of `signals` arrives, then lets open requests finish.
+pub fn serve(port: u16, signals: std.sys.SignalWatcher)
+    needs {
+        http.Client, Telemetry, Store, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals,
+        std.tasks.Tasks
+    }
+    fails { Stopped }
+{
+    let pool = http.WorkerPool.new(http.WorkerConfig {
+        workers: std.num.min(WORKERS, http.WorkerPool.max_workers()),
+        offload: http.OffloadOptions { max_in_flight: MAX_IN_FLIGHT },
+    }) catch {
+        _ => fail Stopped { reason: "could not start the workers" },
+    }
+    defer pool.release()
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig {
+        addr: http.ANY_ADDR,
+        port,
+        config: http.Config { idle_ms: IDLE_MS },
+    }) catch {
+        std.sys.IoError { kind, .. } => fail Stopped { reason: "could not listen on port $port: $kind" },
+    }
+    defer handle.release()
+    std.sys.Stdio.eprintln("Listening on port ${server.port()}")
+
+    provide { Paniers.Live, Cinema.Live, http.SseHub.None, WorkerHandler.Api } {
+        scope {
+            let workers = fork { pool.run() }
+            let ended: Result<(), Stopped> = try answer_requests(move server, signals, pool)
+            pool.close()
+            workers.join_ok()
+            ended?
+        }
+    }
+}
+
+priv fn answer_requests(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool)
+    needs {
+        Paniers, Cinema, Telemetry, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals
+    }
+    fails { Stopped }
+{
+    provide { http.WorkerLane.FromPool(pool), Exchange.Api(.Worker), http.Ticker.None, http.PipeLane.None } {
+        server.run_on_signals(signals) catch {
+            std.sys.IoError { kind, .. } => fail Stopped { reason: "the server stopped: $kind" },
+            _ => fail Stopped { reason: "two routes conflict" },
+        }
+    }
+}

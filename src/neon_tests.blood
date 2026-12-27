@@ -1,0 +1,31 @@
+namespace api.neon
+
+@derive(Eq, std.Json)
+priv struct Row {
+    name: str,
+}
+
+test "queries go to the HTTP endpoint of the database's region" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Post, .Url { url: "https://api.eu-central-1.aws.neon.tech/sql" }, 200, "{\"rows\":[{\"name\":\"a\"}]}")
+        let url = "postgres://user:p%40ss@ep-cool-1.eu-central-1.aws.neon.tech/main?sslmode=require"
+        let db = Database.from_url(url, .None)?
+        assert db.rows<Row>(Query { query: "SELECT name FROM t" }, 1_000)? == [Row { name: "a" }]
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].headers.get("neon-connection-string") == .Some(url)
+    }
+}
+
+test "a refused query gives the reason of the database, not the credentials" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Post, .Any, 400, "{\"message\":\"relation \\\"t\\\" does not exist\"}")
+        let db = Database.from_url("postgres://user:secret@db.example.com/main", .Some("http://localhost:4444/sql"))?
+        let refused = try db.rows<Row>(Query { query: "SELECT name FROM t" }, 1_000)
+        let .Err(QueryFailed { reason }) = refused else { assert false; return }
+        assert reason == "HTTP 400: relation \"t\" does not exist"
+    }
+}
+
+test "a connection string without a host is refused" {
+    assert (try Database.from_url("not a url", .None)) is .Err(_)
+}

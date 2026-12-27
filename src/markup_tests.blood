@@ -1,0 +1,44 @@
+namespace api.markup
+
+test "elements nest, and text is decoded" {
+    let d = Document.parse("<div class=\"a b\"><h1>Fruits &amp; l\u{e9}gumes</h1><p>un <b>deux</b></p></div>")
+    let .Some(div) = d.first(Selector { classes: ["b", "a"] }) else { assert false; return }
+    let .Some(p) = d.first_in(div, Selector { tag: "p" }) else { assert false; return }
+    assert d.text(p) == "un deux"
+    assert d.text(div) == "Fruits & l\u{e9}gumesun deux"
+    assert d.first_in(p, Selector { tag: "h1" }) is .None
+}
+
+test "attributes may be quoted, bare or empty" {
+    let d = Document.parse("<img src='a.jpg' width=10 hidden alt=\"&eacute;\"/><a href=/x>y</a>")
+    let .Some(img) = d.first(Selector { tag: "img" }) else { assert false; return }
+    assert d.attribute(img, "src") == "a.jpg"
+    assert d.attribute(img, "width") == "10"
+    assert d.attribute(img, "hidden") == ""
+    assert d.attribute(img, "alt") == "\u{e9}"
+    let .Some(link) = d.first(Selector { tag: "a" }) else { assert false; return }
+    assert d.attribute(link, "href") == "/x"
+    assert d.text(link) == "y"
+}
+
+test "scripts and comments are not text" {
+    let d = Document.parse("<p>a<!-- <b>no</b> --><script>if (1 < 2) { '<i>' }</script>b</p>")
+    let .Some(p) = d.first(Selector { tag: "p" }) else { assert false; return }
+    assert d.text(p) == "ab"
+    assert d.first(Selector { tag: "i" }) is .None
+}
+
+test "unclosed cells and rows end at the next one" {
+    let d = Document.parse("<table><tr><td>a<td>b<tr><td>c<td>d</table>")
+    let rows = d.all(Selector { tag: "tr" })
+    assert rows.len() == 2
+    let cells = d.all_in(rows[1], Selector { tag: "td" })
+    assert cells.len() == 2 && d.text(cells[0]) == "c" && d.text(cells[1]) == "d"
+}
+
+test "truncated and malformed markup never traps" {
+    for page in ["<", "<a", "<a b", "<a b=", "<a b=\"", "</", "</a", "<!--", "<!", "< b", "a<", "<a =x>", "<script>", "</b>x", "<a/>", "\u{e9}<\u{e9}>"] {
+        let d = Document.parse(page)
+        assert d.all(Selector {}).len() <= 1
+    }
+}

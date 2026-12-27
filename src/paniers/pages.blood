@@ -1,0 +1,125 @@
+/// Reads the listing and product pages of panierdeladour.com.
+namespace api.paniers
+
+/// What the listing page has, and whether every basket on it could be read.
+pub struct Listing {
+    pub paniers: Vec<PanierSummary>,
+    /// The baskets left out because their price is unreadable.
+    pub skipped: Vec<Unpriced>,
+}
+
+/// A basket without a readable price.
+@derive(Eq, std.Json)
+pub struct Unpriced {
+    pub id: u64,
+    pub price_text: str,
+}
+
+/// The trimmed text of the first `want` inside `node`, or `""`.
+priv fn text_in(page: api.markup.Document, node: api.markup.Node, want: api.markup.Selector) -> str {
+    let .Some(found) = page.first_in(node, want) else { return "" }
+    api.trimmed(page.text(found))
+}
+
+priv fn attribute_in(page: api.markup.Document, node: api.markup.Node, want: api.markup.Selector, name: str) -> str {
+    let .Some(found) = page.first_in(node, want) else { return "" }
+    page.attribute(found, name)
+}
+
+/// The first `tag` in the first element of `class` inside `node`.
+priv fn within_class(page: api.markup.Document, node: api.markup.Node, class: str, tag: str) -> Option<api.markup.Node> {
+    for outer in page.all_in(node, api.markup.Selector { classes: [class.clone()] }) {
+        if page.first_in(outer, api.markup.Selector { tag: tag.clone() }) is .Some(inner) { return .Some(inner) }
+    }
+    .None
+}
+
+pub fn parse_listing(html: str) -> Listing fails { api.Unavailable } {
+    let page = api.markup.Document.parse(html)
+    let listing = Listing { paniers: [], skipped: [] }
+    let seen: Set<u64> = Set.new()
+    for card in page.all(api.markup.Selector { classes: ["product-miniature", "js-product-miniature"] }) {
+        let id = std.text.parse_u64(page.attribute(card, "data-id-product")) ?? 0
+        if id == 0 || seen.contains(id) { continue }
+        seen.insert(id)
+        let price_text = match page.first_in(card, api.markup.Selector { classes: ["price"] }) {
+            .Some(node) => page.text(node),
+            .None => "",
+        }
+        let .Some(price) = api.Price.parse(price_text) else {
+            listing.skipped.push(Unpriced { id, price_text })
+            continue
+        }
+        let link = within_class(page, card, "product_name", "a")
+        let image = within_class(page, card, "cover_image", "img")
+        listing.paniers.push(PanierSummary {
+            id,
+            name: match link { .Some(node) => api.trimmed(page.text(node)), .None => "" },
+            price,
+            url: match link { .Some(node) => page.attribute(node, "href"), .None => "" },
+            image_url: match image { .Some(node) => page.attribute(node, "src"), .None => "" },
+        })
+    }
+    if listing.paniers.is_empty() { fail api.Unavailable { reason: "No basket found on the listing page" } }
+    listing
+}
+
+pub fn parse_detail(html: str, id: u64) -> PanierDetail fails { api.Unavailable } {
+    let page = api.markup.Document.parse(html)
+    let title = page.first(api.markup.Selector { tag: "h1", classes: ["h1"], itemprop: "name" })
+    let name = match title { .Some(node) => api.trimmed(page.text(node)), .None => "" }
+    let price_text = match page.first(api.markup.Selector { tag: "span", itemprop: "price" }) {
+        .Some(node) => page.attribute(node, "content"),
+        .None => "",
+    }
+    let .Some(price) = api.Price.parse(price_text) else { fail no_basket(id) }
+    if name == "" { fail no_basket(id) }
+
+    let detail = PanierDetail {
+        id,
+        name,
+        price,
+        description: "",
+        weight: "",
+        servings: "",
+        image_url: match page.first(api.markup.Selector { classes: ["js-qv-product-cover"] }) {
+            .Some(node) => page.attribute(node, "src"),
+            .None => "",
+        },
+        composition: [],
+    }
+    let about = api.markup.Selector { id: "product-description-short-$id", itemprop: "description" }
+    if page.first(about) is .Some(node) {
+        let text = page.text(node)
+        detail.description = text_in(page, node, api.markup.Selector { tag: "p" })
+        detail.weight = first_match(text, r"(?i)environ\s+[0-9]+(?:[.,][0-9]+)?\s*kg")
+        detail.servings = first_match(text, r"(?i)pour\s+[0-9]+\s+(?:.{1,20}?\s)?personnes?\b")
+        detail.composition = composition_of(page, node)
+    }
+    detail
+}
+
+priv fn no_basket(id: u64) -> api.Unavailable { api.Unavailable { reason: "No basket found on the page of $id" } }
+
+priv fn composition_of(page: api.markup.Document, about: api.markup.Node) -> Vec<CompositionItem> {
+    let items: Vec<CompositionItem> = []
+    for table in page.all_in(about, api.markup.Selector { tag: "table" }) {
+        for row in page.all_in(table, api.markup.Selector { tag: "tr" }) {
+            let cells = page.all_in(row, api.markup.Selector { tag: "td" })
+            if cells.len() < 2 { continue }
+            let name = api.trimmed(page.text(cells[0]))
+            if name != "" { items.push(CompositionItem { name, origin: api.trimmed(page.text(cells[1])) }) }
+        }
+    }
+    items
+}
+
+/// What `pattern` first matches in `text`, or `""`.
+priv fn first_match(text: str, pattern: str) -> str {
+    // The patterns are constants, so one that doesn't compile fails every test of this file.
+    let matcher = regex.Matcher.compile(pattern, regex.CompileOptions {}) catch { regex.Refused { .. } => return "" }
+    match regex.find(matcher, text) {
+        .Some(span) => text[span.lo..span.hi].clone(),
+        .None => "",
+    }
+}

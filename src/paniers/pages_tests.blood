@@ -1,0 +1,73 @@
+namespace api.paniers
+
+priv fn fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("test/fixtures/$name")?
+}
+
+test "the listing has each basket once, in page order" {
+    let listing = parse_listing(provide { std.sys.SystemFs } { fixture("listing.html")? })?
+    assert listing.skipped.is_empty()
+    assert [panier.id for panier in listing.paniers] == [3, 2, 4]
+    assert listing.paniers[0] == PanierSummary {
+        id: 3,
+        name: "LE PETIT PANIER",
+        price: api.Price { euros: 15.0 },
+        url: "https://www.panierdeladour.com/les-paniers-de-saison/3-le-panier-duo.html",
+        image_url: "https://www.panierdeladour.com/618-home_default/le-panier-duo.jpg",
+    }
+}
+
+test "a basket whose price can't be read is skipped" {
+    let page = provide { std.sys.SystemFs } { fixture("listing.html")? }
+    let unreadable = parse_listing(std.text.replace(page, "15,00", "Prix sur demande"))?
+    assert [panier.id for panier in unreadable.paniers] == [2, 4]
+    assert [skipped.id for skipped in unreadable.skipped] == [3]
+}
+
+test "a page without baskets, such as a maintenance page, is refused" {
+    assert (try parse_listing("<html><body></body></html>")) is .Err(_)
+    assert (try parse_detail("<html><body></body></html>", 1)) is .Err(_)
+}
+
+test "a product page has every field" {
+    let detail = parse_detail(provide { std.sys.SystemFs } { fixture("detail.html")? }, 1)?
+    assert detail.id == 1
+    assert detail.name == "LE PANIER BIO"
+    assert detail.price == api.Price { euros: 20.0 }
+    assert std.text.contains(detail.description, "Assortiment de fruits et légumes")
+    assert detail.weight == "ENVIRON 4 KG"
+    assert detail.servings == "pour 1 à 2 personnes"
+    assert detail.image_url == "https://www.panierdeladour.com/617-large_default/le-panier-bio.jpg"
+    assert detail.composition == [
+        CompositionItem { name: "THYM", origin: "Landes 40" },
+        CompositionItem { name: "BETTERAVE CRUE", origin: "Landes 40" },
+        CompositionItem { name: "PANAIS", origin: "Sud-ouest" },
+        CompositionItem { name: "POMELO", origin: "Espagne" },
+    ]
+}
+
+test "servings and weight are read in every form the site uses" {
+    let page = provide { std.sys.SystemFs } { fixture("detail.html")? }
+    for (servings, weight) in [
+        ("pour 4 personnes", "environ 4.5 kg"),
+        ("pour 4 à 5 personnes", "environ 4,5 kg"),
+        ("pour 1 personne", "environ 4 kg"),
+    ] {
+        let changed = std.text.replace(std.text.replace(page, "pour 1 à 2 personnes", servings), "ENVIRON 4 KG", weight)
+        let detail = parse_detail(changed, 1)?
+        assert detail.servings == servings
+        assert detail.weight == weight
+    }
+}
+
+test "a product page may lack the composition or the whole description" {
+    let fruit = parse_detail(provide { std.sys.SystemFs } { fixture("detail-no-composition.html")? }, 360)?
+    assert fruit.name == "CORBEILLE DE FRUIT A OFFRIR"
+    assert fruit.composition.is_empty()
+
+    let other = parse_detail(provide { std.sys.SystemFs } { fixture("detail.html")? }, 999)?
+    assert other.description == ""
+    assert other.weight == ""
+    assert other.servings == ""
+    assert other.composition.is_empty()
+}

@@ -1,0 +1,115 @@
+/// The JSON-RPC messages that MCP exchanges.
+namespace api.mcp
+
+priv const PARSE_ERROR: i64 = -32700
+priv const INVALID_REQUEST: i64 = -32600
+priv const METHOD_NOT_FOUND: i64 = -32601
+priv const INVALID_PARAMS: i64 = -32602
+/// The code that the MCP specification leaves to servers.
+priv const SERVER_ERROR: i64 = -32000
+priv const HEADER_MISMATCH: i64 = -32020
+priv const UNSUPPORTED_VERSION: i64 = -32022
+
+/// One message from a client.
+pub enum Message {
+    /// Expects an answer that carries the same `id`.
+    Request { id: std.json.Value, call: Call },
+    Notification { call: Call },
+    /// The answer to a request from the server. This server never makes one.
+    Answer,
+}
+
+pub struct Call {
+    method: str,
+    params: Option<std.json.Value>,
+}
+
+/// Why a request failed.
+pub struct Failure {
+    code: i64,
+    message: str,
+    data: Option<std.json.Value> = .None,
+}
+
+pub struct NotAMessage {
+    /// The id to answer with, or `null`.
+    id: std.json.Value,
+}
+
+pub fn Message.parse(value: std.json.Value) -> Message fails { NotAMessage } {
+    let id = member(value, "id")
+    let shown_id: std.json.Value = match id {
+        .Some(given) => if given.is_str() || given.is_number() { given.clone() } else { .Null },
+        .None => .Null,
+    }
+    if text_member(value, "jsonrpc") != .Some("2.0") { fail NotAMessage { id: shown_id } }
+    let method = text_member(value, "method")
+    let answers = member(value, "result") is .Some(_) || member(value, "error") is .Some(_)
+    let known: u64 = 1
+        + (if id is .Some(_) { 1 } else { 0 })
+        + (if method is .Some(_) || answers { 1 } else { 0 })
+        + (if method is .Some(_) && member(value, "params") is .Some(_) { 1 } else { 0 })
+    if value.len() != known || !(id is .None) && !is_request_id(shown_id) { fail NotAMessage { id: shown_id } }
+    let .Some(name) = method else {
+        if answers { return .Answer }
+        fail NotAMessage { id: shown_id }
+    }
+    let params = member(value, "params")
+    if params is .Some(given) && !given.is_object() { fail NotAMessage { id: shown_id } }
+    let call = Call { method: name, params }
+    if id is .None { .Notification { call } } else { .Request { id: shown_id, call } }
+}
+
+/// Requests are numbered with integers or named with text.
+priv fn is_request_id(id: std.json.Value) -> bool {
+    id.is_str() || id.as_i64() is .Some(_) || id.as_u64() is .Some(_)
+}
+
+priv fn member(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    if !value.is_object() { return .None }
+    (try value.get(key)).ok()
+}
+
+priv fn text_member(value: std.json.Value, key: str) -> Option<str> {
+    let .Some(found) = member(value, key) else { return .None }
+    found.as_str()
+}
+
+/// The parameter `key` of `call`.
+pub fn Call.param(call: Call, key: str) -> Option<std.json.Value> {
+    let .Some(params) = call.params else { return .None }
+    member(params, key)
+}
+
+priv fn text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+/// The message that answers request `id` with `outcome`.
+priv fn answer_message(id: std.json.Value, outcome: Result<std.json.Value, Failure>) -> str {
+    let message = std.json.object()
+    message.push("jsonrpc", text("2.0"))
+    message.push("id", id)
+    match outcome {
+        .Ok(result) => message.push("result", result),
+        .Err(failure) => {
+            let error = std.json.object()
+            error.push("code", std.json.Value.from_i64(failure.code))
+            error.push("message", text(failure.message))
+            if failure.data is .Some(data) { error.push("data", data) }
+            message.push("error", error.finish())
+        },
+    }
+    message.finish().encode()
+}
+
+/// What JSON calls the type of `value`, for messages about a wrong one.
+priv fn type_name(value: Option<std.json.Value>) -> str {
+    let .Some(given) = value else { return "undefined" }
+    match given {
+        .Null => "null",
+        .Bool { .. } => "boolean",
+        .Number { .. } => "number",
+        .Str { .. } => "string",
+        .List { .. } => "array",
+        .Object { .. } => "object",
+    }
+}

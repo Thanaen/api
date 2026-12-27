@@ -1,0 +1,22 @@
+namespace api
+
+test "prices are read from text with a comma, spaces or a currency" {
+    let cases: Vec<(str, f64)> = [
+        ("15,00 €", 15.0), ("1 000,50 €", 1000.5), ("34,00\u{a0}€", 34.0), ("24.9", 24.9), ("0", 0.0),
+    ]
+    for (text, euros) in cases {
+        assert Price.parse(text) == .Some(Price { euros })
+    }
+    assert Price.parse("Prix sur demande") is .None
+    assert Price.parse("") is .None
+}
+
+test "a price is written without a needless fraction" {
+    assert std.json.encode(Price { euros: 34.0 }) == "34"
+    assert std.json.encode(Price { euros: 24.9 }) == "24.9"
+}
+
+test "trimming also removes no-break spaces" {
+    assert trimmed("\u{a0} été \n") == "été"
+    assert trimmed(" \t") == ""
+}

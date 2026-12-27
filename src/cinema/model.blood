@@ -1,0 +1,19 @@
+/// The movies at Mon Ciné Anglet, as the API returns them.
+namespace api.cinema
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Movie {
+    pub id: str,
+    pub title: str,
+    pub genres: str,
+    pub production: str,
+    pub casting: Vec<str>,
+    pub direction: Vec<str>,
+    pub poster: str,
+    pub release_date: str,
+    /// In seconds.
+    pub runtime: u64,
+    pub synopsis: str,
+    pub url: str,
+}
