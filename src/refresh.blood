@@ -67,7 +67,8 @@ pub fn RefreshQueue.refresh(q: RefreshQueue, source: Source) needs { Paniers, Ci
         match source {
             .Movies => { let _ = Cinema.programme(.Current)? },
             .Paniers => { let _ = Paniers.listing(.Current)? },
-            .Panier(id) => { let _ = Paniers.detail(id, .Current)? },
+            // Its listing was queued before it. If that is still expired, the site is down: don't ask again.
+            .Panier(id) => if !Paniers.list()?.has_expired() { let _ = Paniers.detail(id, .Current)? },
         }
     } catch {
         // Nobody else hears of it: clients still get the expired entry.

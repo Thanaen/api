@@ -153,10 +153,14 @@ priv fn found<T: std.Json>(outcome: Result<Option<Cached<T>>, Unavailable>, miss
     }
 }
 
-/// A response that shared caches, such as the CDN, may keep as long as its data. They may not keep expired data:
-/// its time would start again there, and the next request is likely to get the new data.
+/// How long shared caches keep expired data. A refresh takes about a second.
+priv const EXPIRED_SECONDS: i64 = 5
+
+/// A response that shared caches, such as the CDN, may keep as long as its data.
 priv fn cacheable<T: std.Json>(cached: Cached<T>) -> http.Response needs { std.sys.Clock } {
-    if cached.has_expired() { return json(200, cached.content).with_header("cache-control", "no-cache") }
+    if cached.has_expired() {
+        return json(200, cached.content).with_header("cache-control", "public, max-age=0, s-maxage=$EXPIRED_SECONDS")
+    }
     let left = std.num.max(cached.expires_at.ns - std.sys.Clock.wall().ns, 0) / 1_000_000_000
     json(200, cached.content)
         .with_header("cache-control", "public, max-age=300, s-maxage=$left, stale-while-revalidate=$STALE_SECONDS")

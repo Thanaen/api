@@ -27,16 +27,17 @@ pub layer Paniers.Live: Paniers needs { http.Client, Store, Refreshes, Telemetry
     }
 
     fn detail(id: u64, accept: Accept) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable } {
-        let listing = listing_in(listings, accept)?
-        // A basket that an expired listing lacks may be new.
-        if listing.has_expired() && !listing.content.data.any({ panier => panier.id == id }) {
-            listing = listing_in(listings, .Current)?
+        let key = "paniers:detail:$id"
+        let listing = listing_in(listings, .Expired)?
+        if listing.content.data.any({ panier => panier.id == id }) && details.find(key, accept)? is .Some(detail) {
+            if detail.has_expired() { Refreshes.request(.Panier(id)) }
+            return .Some(detail)
         }
+        // An expired listing may lack a new basket, or have one that is gone or has another address by now.
+        if listing.has_expired() { listing = listing_in(listings, .Current)? }
         let .Some(i) = listing.content.data.find_index({ panier => panier.id == id }) else { return .None }
         let url = listing.content.data[i].url.clone()
-        let detail = details.get_or_load("paniers:detail:$id", accept, { => try api.paniers.fetch_detail(id, url) })?
-        if detail.has_expired() { Refreshes.request(.Panier(id)) }
-        .Some(detail)
+        .Some(details.load(key, { => try api.paniers.fetch_detail(id, url) })?)
     }
 }
 

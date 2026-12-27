@@ -117,21 +117,58 @@ test "a stored entry of another version is replaced" {
     assert written.try_recv()? == "key=\"new\""
 }
 
+/// A store with one entry, which reports each query to `asked` and answers it once `answer` is closed.
+priv layer Store.Slow(entry: StoredEntry, asked: std.sync.Channel<str>, answer: std.sync.Channel<str>): Store {
+    fn read(key: str) -> Option<StoredEntry> {
+        let _ = asked.try_send(key.clone())
+        let _ = (try answer.recv()).ok()
+        .Some(entry.clone())
+    }
+    fn write(_key: str, _json: str, _expires_at: std.time.Timestamp) {}
+}
+
+test "a slow query doesn't replace a newer entry" {
+    let expired = StoredEntry {
+        json: "\"old\"",
+        created_at: std.time.Timestamp { ns: -100 * MINUTE_NS },
+        expires_at: std.time.Timestamp { ns: -MINUTE_NS },
+    }
+    let asked: std.sync.Channel<str> = std.sync.Channel.new(4)
+    defer asked.release()
+    let answer: std.sync.Channel<str> = std.sync.Channel.new(4)
+    defer answer.release()
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, Store.Slow(expired, asked, answer) } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        scope {
+            let query = fork { try cache.find("key", .Expired) }
+            let _ = (try asked.recv()).ok()
+            let loaded = try cache.load("key", { => Result.Ok(for_a_minute("new")) })
+            answer.close()
+            let _ = query.join_ok()
+            assert loaded is .Ok(_)
+        }
+        assert cache.find("key", .Current)? is .Some(cached) && cached.content.data == "new"
+    }
+}
+
 test "callers that ask at once share one load" {
     provide { std.sys.Clock.Live, std.tasks.PoolTasks, Store.None } {
         let cache: Cache<str> = Cache.new()
         defer cache.release()
         let loads: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
         scope {
-            let callers = [fork { slow_load(cache, loads) } for _ in 0..4]
+            let callers = [fork { slow_load(cache, if i % 2 == 0 { .Current } else { .Expired }, loads) } for i in 0..4]
             for caller in move callers { assert caller.join_ok() == .Some("loaded") }
         }
         assert loads.load(.Acquire) == 1
     }
 }
 
-priv fn slow_load(cache: Cache<str>, loads: std.sync.Atomic<u64>) -> Option<str> needs { Store, std.sys.Clock } {
-    let cached: Option<Cached<str>> = try cache.get_or_load("key", .Current, { =>
+priv fn slow_load(cache: Cache<str>, accept: Accept, loads: std.sync.Atomic<u64>) -> Option<str>
+    needs { Store, std.sys.Clock }
+{
+    let cached: Option<Cached<str>> = try cache.get_or_load("key", accept, { =>
         let _ = loads.fetch_add(1, .AcqRel)
         std.sys.Clock.sleep(std.time.millis(20))
         Result.Ok(for_a_minute("loaded"))
