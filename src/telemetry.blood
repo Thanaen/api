@@ -187,7 +187,8 @@ priv fn send(queue: EventQueue, config: PostHogConfig, batch: Vec<QueuedEvent>, 
     // Every attempt sends the same bytes, so the same ids.
     let request = http.ClientRequest.post("${config.host}/batch/").with_json_body(batch_body(config, batch))
     loop (pause_ms = FIRST_PAUSE_MS, failing: Option<std.time.Timer> = .None) {
-        request.timeout.total_ms = time_left_ms(queue, mut closing)
+        // 0 would mean no limit.
+        request.timeout.total_ms = std.num.max(time_left_ms(queue, mut closing), 1)
         let reason = match attempt(request) {
             .Delivered => return .Delivered,
             .Refused { reason } => return .Lost { reason },
@@ -222,7 +223,7 @@ priv fn attempt(request: http.ClientRequest) -> Attempt needs { http.Client } {
     }
 }
 
-/// Whether the network or PostHog may be at fault for a while, rather than the address or the certificate.
+/// Whether the network or PostHog may be at fault for a while, rather than the form of the address or the certificate.
 /// [[http.ClientError.is_retryable]] says no for every POST that may have arrived, but the ids make those safe.
 priv fn may_pass(error: http.ClientError) -> bool {
     let .Request { kind, .. } = error else { return false }
