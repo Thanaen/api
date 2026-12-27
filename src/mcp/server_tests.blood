@@ -46,6 +46,40 @@ test "each request of a batch is answered in its own event" {
     }
 }
 
+/// No baskets, which callers of basket 1 only find out once basket 2 has been asked for and closed `gate`.
+priv layer api.Paniers.Gated(gate: std.sync.Channel<u64>): api.Paniers {
+    fn listing(_accept: api.Accept) -> api.Cached<Vec<api.paniers.PanierSummary>> fails { api.Unavailable } {
+        fail api.Unavailable { reason: "not asked" }
+    }
+    fn detail(id: u64, _accept: api.Accept) -> Option<api.Cached<api.paniers.PanierDetail>> fails { api.Unavailable } {
+        if id == 2 { gate.close() }
+        if gate.recv_timeout(5_000_000_000) is .Err(.Timeout) {
+            fail api.Unavailable { reason: "basket 2 is waiting for this one" }
+        }
+        .None
+    }
+}
+
+test "no request of a batch waits for those before it, and the answers keep the order of the requests" {
+    let gate: std.sync.Channel<u64> = std.sync.Channel.new(1)
+    defer gate.release()
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Live, std.tasks.PoolTasks, api.Store.None,
+        api.Refreshes.None, api.Telemetry.None, api.Paniers.Gated(gate), api.Cinema.Live, api.Exchange.Api
+    } {
+        let server = http.TestServer.new()?
+        let calls: Vec<str> = []
+        let answers = ""
+        for id in 0..20 {
+            // More calls wait for the one of basket 2 than a batch may have in progress.
+            let basket: u64 = if id == 10 { 2 } else { 1 }
+            calls.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"get_panier_detail\",\"arguments\":{\"id\":$basket},\"_meta\":{\"progressToken\":$id}}}")
+            answers.push("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Panier not found\"}],\"isError\":true}}\n\n")
+        }
+        assert server.call(legacy("[${std.text.join(calls, ",")}]")).body_text()? == answers
+    }
+}
+
 test "revision 2026-07-28 answers in plain JSON, without a handshake" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
         let server = http.TestServer.new()?
