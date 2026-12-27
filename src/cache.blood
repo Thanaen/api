@@ -118,7 +118,8 @@ pub fn Cache.load<T: std.Json + std.Clone + std.Storable + std.Portable + std.Sh
     loaded?
 }
 
-priv fn Cache.in_memory<T: std.Clone + std.Storable + std.Portable>(c: Cache<T>, key: str, accept: Accept) -> Option<Cached<T>>
+/// The entry of `key` that `accept` takes, if memory has it. Never waits for the store or for a load.
+pub fn Cache.in_memory<T: std.Clone + std.Storable + std.Portable>(c: Cache<T>, key: str, accept: Accept) -> Option<Cached<T>>
     needs { std.sys.Clock }
 {
     let cached = c.entries.with_mutex({ entries => entries.get_cloned(key) }) ?? return .None

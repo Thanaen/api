@@ -1,0 +1,186 @@
+namespace api
+
+/// Answers 599 where the request would go to a worker.
+priv layer Exchange.MemoryOnly: http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock, std.tasks.Tasks } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(respond_from_memory(meta, req) ?? http.Response.empty(599))
+    }
+}
+
+priv fn tool_calls(names: Vec<str>) -> http.TestReq {
+    let calls = [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\"}}"
+        for name in names
+    ]
+    http.TestReq.post("/mcp")
+        .header("accept", "application/json, text/event-stream")
+        .body_json("[${std.text.join(calls, ",")}]")
+}
+
+test "memory answers what it has, and never asks the sites for the rest" {
+    let queue = EventQueue.new()
+    defer queue.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None,
+        Telemetry.Queued(queue), Refreshes.None, Paniers.Live, Cinema.Live, Exchange.MemoryOnly
+    } {
+        upstream_works()?
+        let server = http.TestServer.new()?
+        let movies = http.TestReq.get("/moncine/movies")
+        let baskets = http.TestReq.get("/paniersdeladour/paniers")
+        let basket = http.TestReq.get("/paniersdeladour/paniers/3")
+        for request in [movies.clone(), baskets.clone(), basket.clone(), tool_calls(["list_cinema_movies"])] {
+            assert server.call(request).status == 599
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        assert queue.events.try_recv() is .Err(_)
+
+        let _ = Cinema.list()?
+        let _ = Paniers.list()?
+        let fetched = http.ClientStubCtrl.request_count()
+        for request in [movies.clone(), baskets, tool_calls(["list_cinema_movies", "list_paniers"])] {
+            assert server.call(request).status == 200
+        }
+        assert server.get("/moncine/movies/0").status == 404
+        assert server.get("/paniersdeladour/paniers/999").status == 404
+        // The list is in memory, the basket isn't.
+        assert server.call(basket).status == 599
+        let _ = Paniers.find(3)?
+        assert server.call(basket).status == 200
+
+        std.sys.Clock.Test.advance(std.time.nanos(8 * 86_400_000_000_000))
+        assert server.call(movies).status == 599
+        assert http.ClientStubCtrl.request_count() == fetched + 1
+    }
+}
+
+test "memory answers with expired data and asks for a refresh, but not for what that data lacks" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None,
+        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.MemoryOnly
+    } {
+        upstream_works()?
+        let server = http.TestServer.new()?
+        let _ = Paniers.find(3)?
+        std.sys.Clock.Test.advance(std.time.nanos(BASKETS_NS))
+        for path in ["/paniersdeladour/paniers", "/paniersdeladour/paniers/3"] {
+            let expired = server.get(path)
+            assert expired.status == 200 && expired.header("cache-control") == .Some(EXPIRED)
+        }
+        assert paniers.waiting.len() == 2
+        // It may be new.
+        assert server.get("/paniersdeladour/paniers/999").status == 599
+
+        cinema_shows("1")
+        let _ = Cinema.list()?
+        std.sys.Clock.Test.advance(std.time.nanos(PROGRAMME_NS - BASKETS_NS))
+        assert server.get("/moncine/movies").header("cache-control") == .Some(EXPIRED)
+        assert movies.waiting.len() == 1
+        assert server.get("/moncine/movies/0").status == 599
+    }
+}
+
+test "a request that goes on to a worker leaves no events behind" {
+    let queue = EventQueue.new()
+    defer queue.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None,
+        Telemetry.Queued(queue), Refreshes.None, Paniers.Live, Cinema.Live, Exchange.MemoryOnly
+    } {
+        upstream_works()?
+        let server = http.TestServer.new()?
+        let _ = Cinema.list()?
+        for _ in 0..2 { assert queue.events.try_recv()?.event.name == "upstream_fetch" }
+        // The first call has its answer in memory, the second doesn't.
+        assert server.call(tool_calls(["list_cinema_movies", "list_paniers"])).status == 599
+        assert queue.events.try_recv() is .Err(_)
+
+        assert server.call(tool_calls(["list_cinema_movies"])).status == 200
+        assert queue.events.try_recv()?.event.name == "mcp_tool_call"
+        assert queue.events.try_recv()?.event.name == "api_request"
+        assert queue.events.try_recv() is .Err(_)
+    }
+}
+
+/// Answers 599 where the lane passes the request on. `http.WorkerLane.None` has no workers and refuses it.
+priv layer Exchange.ThroughLane: http.Exchange needs { http.WorkerLane } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let submitted = http.WorkerLane.try_submit(0, meta.conn_id, meta, req.clone(), .Buffered)
+        if submitted is .Err(_) { return .Reply(http.Response.empty(599)) }
+        let answers: Vec<http.OffloadResult<http.Outcome>> = []
+        let _ = http.WorkerLane.drain_into(0, mut answers)
+        let answer = answers.pop() ?? return .Abort
+        answer.value
+    }
+}
+
+/// The status of an MCP request with this body, 599 when it goes to a worker.
+priv fn mcp_status(body: str, available_workers: u64) -> u16
+    needs { Paniers, Cinema, std.sys.Clock, std.tasks.Tasks } fails { http.RouteConflict }
+{
+    let available = std.sync.Shared.new(std.sync.Atomic.new(available_workers))
+    defer std.sync.Shared.release(move available)
+    provide {
+        Telemetry.None, http.WorkerLane.None, WorkerLane.MemoryFirst(available), Exchange.ThroughLane
+    } {
+        let post = http.TestReq.post("/mcp").header("accept", "application/json, text/event-stream")
+        http.TestServer.new()?.call(post.body_json(body)).status
+    }
+}
+
+test "MCP calls go to a worker unless all of them wait, and batches always do" {
+    let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None, Refreshes.None, Telemetry.None,
+        Paniers.Live, Cinema.Live
+    } {
+        assert mcp_status(ping, 1)? == 599
+        assert mcp_status(ping, 0)? == 200
+        assert mcp_status("\r\n [$ping]", 0)? == 599
+        assert mcp_status("$ping${" ".repeat(4_096)}", 0)? == 599
+    }
+}
+
+/// Hands every request to the worker's side.
+priv layer Exchange.Worker: http.Exchange needs { http.WorkerHandler } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        http.WorkerHandler.handle(meta, mut req, body)
+    }
+}
+
+/// An empty store that sends the count of available workers each time it is read.
+priv layer Store.Watching(available: std.sync.Shared<std.sync.Atomic<u64>>, seen: std.sync.Channel<u64>): Store {
+    fn read(_key: str) -> Option<StoredEntry> {
+        let _ = seen.try_send(available.with({ count => count.load(.Relaxed) }))
+        .None
+    }
+    fn write(_key: str, _json: str, _expires_at: std.time.Timestamp) {}
+}
+
+test "a worker isn't available while it looks further than memory" {
+    let available = std.sync.Shared.new(std.sync.Atomic.new(1))
+    defer std.sync.Shared.release(move available)
+    let seen: std.sync.Channel<u64> = std.sync.Channel.new(4)
+    defer seen.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Store.Watching(available, seen), Refreshes.None, Telemetry.None, Paniers.Live, Cinema.Live,
+        WorkerHandler.Api(available), Exchange.Worker
+    } {
+        upstream_works()?
+        let server = http.TestServer.new()?
+        for _ in 0..2 {
+            assert server.get("/moncine/movies").status == 200
+            assert available.with({ count => count.load(.Relaxed) }) == 1
+        }
+        assert seen.try_recv()? == 0
+        assert seen.try_recv() is .Err(_)
+    }
+}

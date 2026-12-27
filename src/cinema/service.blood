@@ -3,6 +3,8 @@ namespace api
 
 pub shareable service Cinema {
     fn programme(accept: Accept) -> Cached<Vec<api.cinema.Movie>> fails { Unavailable };
+    /// What `programme` returns, if memory has it.
+    fn recall(accept: Accept) -> Option<Cached<Vec<api.cinema.Movie>>>;
 }
 
 pub layer Cinema.Live: Cinema needs { http.Client, Store, Refreshes, Telemetry, std.sys.Clock } {
@@ -13,6 +15,12 @@ pub layer Cinema.Live: Cinema needs { http.Client, Store, Refreshes, Telemetry, 
         let programme = programmes.get_or_load("cinema:list", accept, { => try api.cinema.fetch_programme() })?
         if programme.has_expired() { Refreshes.request(.Movies) }
         programme
+    }
+
+    fn recall(accept: Accept) -> Option<Cached<Vec<api.cinema.Movie>>> {
+        let programme = programmes.in_memory("cinema:list", accept) ?? return .None
+        if programme.has_expired() { Refreshes.request(.Movies) }
+        .Some(programme)
     }
 }
 

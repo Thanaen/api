@@ -76,3 +76,71 @@ test("serves what the database holds", async () => {
   });
   expect(neon.received).toMatchObject([{ params: ["paniers:list"] }]);
 });
+
+test("serves what is in memory while every worker waits for a site", async () => {
+  const asked = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const site = Bun.serve({
+    port: 0,
+    fetch: async () => {
+      asked.resolve();
+      await released.promise;
+      return new Response();
+    },
+  });
+  afterAll(() => site.stop(true));
+  // The server reads the page of a basket at the address in the list, so it never asks the real site.
+  const basket = { id: 7, name: "Le Panier", price: 20, url: site.url.href, imageUrl: "" };
+  const stored: Record<string, object[]> = { "paniers:list": [basket], "cinema:list": [] };
+  const neon = Bun.serve({
+    port: 0,
+    fetch: async (request) => {
+      const query = await request.text();
+      const key = Object.keys(stored).find((name) => query.includes(name));
+      const row = {
+        data: JSON.stringify(key && stored[key]),
+        created_at: "2026-01-02T03:04:05.678Z",
+        expires_at: "2100-01-01T00:00:00.000Z",
+      };
+      return Response.json({ rows: key ? [row] : [] });
+    },
+  });
+  afterAll(() => neon.stop(true));
+  const { url } = await startServer({
+    DATABASE_URL: "postgres://user:password@db.example.com/main",
+    NEON_LOCAL_FETCH_ENDPOINT: neon.url.href,
+  });
+  const callTool = () =>
+    fetch(new URL("/mcp", url), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "list_cinema_movies" },
+      }),
+    });
+  await fetch(new URL("/moncine/movies", url));
+
+  // One more than the workers that the server may have.
+  const waiting = Array.from({ length: 129 }, () =>
+    fetch(new URL("/paniersdeladour/paniers/7", url)),
+  );
+  await asked.promise;
+  const cached = Promise.all([
+    Bun.sleep(200).then(() => fetch(new URL("/moncine/movies", url))),
+    // A call that comes before every worker waits can still end up behind the others.
+    Promise.any([200, 1000, 3000].map((delay) => Bun.sleep(delay).then(callTool))),
+  ]);
+  // The server waits for a site for 10 seconds.
+  const first = await Promise.race([cached, Bun.sleep(6000)]);
+  released.resolve();
+
+  expect(first).toBeArrayOfSize(2);
+  expect((await cached).map((response) => response.status)).toEqual([200, 200]);
+  await Promise.all(waiting);
+}, 20_000);
