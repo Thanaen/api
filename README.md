@@ -45,6 +45,8 @@ The API uses a two-tier caching strategy to minimize upstream scraping:
 2. **L2 — Neon PostgreSQL** (`src/store.blood`): Persistent cache, over the SQL-over-HTTP endpoint of Neon (`src/neon.blood`). Survives cold starts. Stores up to 4 historical entries per cache key. If it fails or takes more than 1.5 s, the API goes on without it.
 3. **Upstream scrape**: Falls through to scraping when both caches miss.
 
+An entry that expired less than an hour ago is still answered at once, while the API fetches a new one in the background (`src/refresh.blood`). Data that was only kept for a few minutes, such as an incomplete programme, is answered for as many minutes more. While the site is down, the API fetches each expired entry again once a minute at most, and answers 502 when the hour is over. What it has no recent entry for, such as an id that the expired list lacks, still waits for the site.
+
 ### Environment Variables
 
 | Variable                    | Required | Description                                                                                                                                  |

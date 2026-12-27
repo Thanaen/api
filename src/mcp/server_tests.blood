@@ -48,10 +48,10 @@ test "each request of a batch is answered in its own event" {
 
 /// No baskets, which callers of basket 1 only find out once basket 2 has been asked for and closed `gate`.
 priv layer api.Paniers.Gated(gate: std.sync.Channel<u64>): api.Paniers {
-    fn list() -> api.Cached<Vec<api.paniers.PanierSummary>> fails { api.Unavailable } {
+    fn listing(_accept: api.Accept) -> api.Cached<Vec<api.paniers.PanierSummary>> fails { api.Unavailable } {
         fail api.Unavailable { reason: "not asked" }
     }
-    fn find(id: u64) -> Option<api.Cached<api.paniers.PanierDetail>> fails { api.Unavailable } {
+    fn detail(id: u64, _accept: api.Accept) -> Option<api.Cached<api.paniers.PanierDetail>> fails { api.Unavailable } {
         if id == 2 { gate.close() }
         if gate.recv_timeout(5_000_000_000) is .Err(.Timeout) {
             fail api.Unavailable { reason: "basket 2 is waiting for this one" }
@@ -65,7 +65,7 @@ test "no request of a batch waits for those before it, and the answers keep the 
     defer gate.release()
     provide {
         http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Live, std.tasks.PoolTasks, api.Store.None,
-        api.Telemetry.None, api.Paniers.Gated(gate), api.Cinema.Live, api.Exchange.Api
+        api.Refreshes.None, api.Telemetry.None, api.Paniers.Gated(gate), api.Cinema.Live, api.Exchange.Api
     } {
         let server = http.TestServer.new()?
         let calls: Vec<str> = []
@@ -105,6 +105,25 @@ test "headers that disagree with the body are refused" {
             assert std.text.contains(refused.body_text()?, "\"code\":-32020")
         }
     }
+}
+
+test "the client that a request names must have a name and a version" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
+        let server = http.TestServer.new()?
+        let clients: [(str, u16); 3] = [("{\"name\":\"t\",\"version\":\"1\"}", 200), ("{\"name\":\"t\"}", 400), ("[]", 400)]
+        for (client, status) in clients {
+            let client_info = "\"io.modelcontextprotocol/clientInfo\":$client"
+            let meta = "${META[..META.len() - 1]},$client_info}"
+            let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{$meta}}"
+            let request = http.TestReq.post("/mcp").header("mcp-protocol-version", "2026-07-28").header("mcp-method", "tools/list")
+            assert server.call(request.body_json(body)).status == status
+        }
+    }
+}
+
+test "the parts of a message that the server never reads are not copied" {
+    let document = std.json.Doc.parse("{\"id\":1.50,\"params\":{\"x\":[0,[0]],\"_meta\":{\"client\":{\"name\":\"t\",\"y\":{\"z\":0}}}}}")?
+    assert outline(document.root()).encode() == "{\"id\":1.50,\"params\":{\"x\":[],\"_meta\":{\"client\":{\"name\":\"t\",\"y\":{}}}}}"
 }
 
 test "a subscription ends at once with a completion" {

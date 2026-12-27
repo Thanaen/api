@@ -47,14 +47,17 @@ priv fn run()
 
 /// Runs the server with a task beside it that delivers its events.
 priv fn with_telemetry(settings: Settings, signals: std.sys.SignalWatcher)
-    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs {
+        http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals,
+        std.tasks.Tasks
+    }
     fails { Stopped }
 {
     let .Some(config) = settings.posthog else {
         provide { Telemetry.None } { with_store(settings, signals)? }
         return
     }
-    let events = QueuedEvent.queue()
+    let events = EventQueue.new()
     let outcome: Result<(), Stopped> = scope {
         let delivery = fork { deliver_events(events, config) }
         let ended: Result<(), Stopped> = provide { Telemetry.Queued(events) } { try with_store(settings, signals) }
