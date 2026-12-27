@@ -71,9 +71,9 @@ test "no request of a batch waits for those before it, and the answers keep the 
         let calls: Vec<str> = []
         let answers = ""
         for id in 0..20 {
-            // Far more calls wait for the last one than a batch may have in progress.
-            let basket: u64 = if id == 19 { 2 } else { 1 }
-            calls.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"get_panier_detail\",\"arguments\":{\"id\":$basket}}}")
+            // More calls wait for the one of basket 2 than a batch may have in progress.
+            let basket: u64 = if id == 10 { 2 } else { 1 }
+            calls.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"get_panier_detail\",\"arguments\":{\"id\":$basket},\"_meta\":{\"progressToken\":$id}}}")
             answers.push("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Panier not found\"}],\"isError\":true}}\n\n")
         }
         assert server.call(legacy("[${std.text.join(calls, ",")}]")).body_text()? == answers
