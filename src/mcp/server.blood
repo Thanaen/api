@@ -7,6 +7,9 @@ namespace api.mcp
 priv const CATALOG_TTL_MS: u64 = 300_000
 /// A longer batch would let one request ask for any amount of work.
 priv const BATCH_LIMIT: u64 = 100
+/// The size in bytes of the longest body. A batch of 100 calls with a full `_meta` is about 126 KB, and 203 KB
+/// when indented. Reading a body takes up to 16 times its size, and 128 workers can each read one at once.
+pub const MAX_BODY: u64 = 262_144
 /// Different requests of one batch answered at once. Each may hold a thread while it waits for an upstream
 /// site, and the threads of the process are limited.
 priv const BATCH_CONCURRENCY: u64 = 8
@@ -60,7 +63,17 @@ priv fn event_stream(messages: Vec<str>) -> http.Response {
         .with_header("x-accel-buffering", "no")
 }
 
+/// Whether `req` declares a body that the server refuses to read. One without a declared length is cut by the
+/// HTTP server once it gets too long.
+pub fn is_too_large(req: http.Request) -> bool {
+    let length: Option<u64> = try std.text.parse_u64(req.header("content-length") ?? "")
+    length is .Some(bytes) && bytes > MAX_BODY
+}
+
 priv fn post(req: http.Request) -> http.Response needs { Backend } {
+    if is_too_large(req) {
+        return refuse(413, SERVER_ERROR, "Content Too Large: the maximum is $MAX_BODY bytes")
+    }
     if !is_json(req.header("content-type") ?? "") {
         return refuse(415, SERVER_ERROR, "Unsupported Media Type: Content-Type must be application/json")
     }
@@ -77,13 +90,13 @@ priv fn post(req: http.Request) -> http.Response needs { Backend } {
         let messages: Vec<Message> = []
         let items = body.elems()
         while items.next(body) is .Some(item) {
-            messages.push(parse_message(outline(item)) catch {
+            messages.push(parse_message(item) catch {
                 NotAMessage { .. } => return refuse(400, INVALID_REQUEST, "Bad Request: JSON-RPC batch contains an invalid message"),
             })
         }
         return answer_batch(req, headers, messages)
     }
-    let message = parse_message(outline(body)) catch {
+    let message = parse_message(body) catch {
         NotAMessage { id } => return failed(400, id, Failure {
             code: INVALID_REQUEST,
             message: "Bad Request: the request body is not a valid JSON-RPC message",

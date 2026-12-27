@@ -109,7 +109,7 @@ describe("MCP transport", () => {
     expect(responses.every((response) => !response.headers.has("mcp-session-id"))).toBe(true);
   });
 
-  test("refuses bodies of more than 64 KiB", async () => {
+  test("refuses bodies of more than 256 KiB", async () => {
     const ping = '{"jsonrpc":"2.0","id":1,"method":"ping"}';
     const post = (body: BodyInit) =>
       fetch(endpoint, {
@@ -117,14 +117,22 @@ describe("MCP transport", () => {
         headers: {
           "content-type": "application/json",
           accept: "application/json, text/event-stream",
+          origin: "https://thanaen.dev",
         },
         body,
       });
 
-    expect((await post(ping.padEnd(65_536))).status).toBe(200);
-    expect((await post(ping.padEnd(65_537))).status).toBe(413);
+    expect((await post(ping.padEnd(262_144))).status).toBe(200);
+    const refused = await post(ping.padEnd(262_145));
+    expect(refused.status).toBe(413);
+    expect(refused.headers.get("access-control-allow-origin")).toBe("https://thanaen.dev");
+    expect(await refused.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32000 },
+    });
     // Without a declared length, the server has to count.
-    expect((await post(new Blob([ping.padEnd(65_537)]).stream())).status).toBe(413);
+    expect((await post(new Blob([ping.padEnd(262_145)]).stream())).status).toBe(413);
   });
 
   test.each(["GET", "DELETE"])("rejects session-oriented %s requests", async (method) => {

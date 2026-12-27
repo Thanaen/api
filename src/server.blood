@@ -10,12 +10,14 @@ priv const IDLE_MS: u64 = 60_000
 /// A browser and the proxies of Vercel can together send more than the 32 headers and 8 KiB of the defaults.
 priv const MAX_HEADERS: u64 = 128
 priv const MAX_HEAD: u64 = 32_768
-/// Only MCP takes a body. A batch of 100 calls without `_meta` is about 22 KB.
-priv const MAX_BODY: u64 = 65_536
 
 /// Answers at once what needs no waiting, and leaves the rest to the workers.
 pub layer Exchange.Api: http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock, std.tasks.Tasks } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
+    /// Refuses a large body before it arrives. The refusal of the HTTP server has no CORS headers and no telemetry.
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if endpoint_of(req) is .Some(.Mcp) && api.mcp.is_too_large(req) { .Reply(respond(meta, req)) } else { .Proceed }
+    }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         .Reply(respond(meta, req))
     }
@@ -54,7 +56,7 @@ pub fn serve(port: u16, signals: std.sys.SignalWatcher)
     let (server, handle) = http.BoundServer.bind(http.ServerConfig {
         addr: http.ANY_ADDR,
         port,
-        config: http.Config { idle_ms: IDLE_MS, max_headers: MAX_HEADERS, max_head: MAX_HEAD, max_body: MAX_BODY },
+        config: http.Config { idle_ms: IDLE_MS, max_headers: MAX_HEADERS, max_head: MAX_HEAD, max_body: api.mcp.MAX_BODY },
     }) catch {
         std.sys.IoError { kind, .. } => fail Stopped { reason: "could not listen on port $port: $kind" },
     }
