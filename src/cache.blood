@@ -22,25 +22,41 @@ pub fn incomplete_expiry(now: std.time.Timestamp) -> std.time.Timestamp {
     std.time.Timestamp { ns: now.ns + INCOMPLETE_LIFETIME_NS }
 }
 
+/// Callers that come this soon after a failed load share its failure. Without it, each call of an MCP batch
+/// would wait for the timeout of a site that hangs.
+priv const FAILURE_LIFETIME_NS: i64 = 1_000_000_000
+
+priv struct Failure {
+    cause: Unavailable,
+    expires_at: std.time.Timestamp,
+}
+
 /// Entries of one type, shared by every worker. Keys must come from a bounded set, not from clients.
 pub struct Cache<T> {
     priv entries: Shared<Mutex<Map<str, Cached<T>>>>,
+    priv failures: Shared<Mutex<Map<str, Failure>>>,
     priv lookups: std.sync.SingleFlight<str, Cached<T>, Unavailable>,
 }
 
 pub fn Cache.new<T: std.Clone + std.Storable + std.Portable + std.Shareable>() -> Cache<T> {
-    Cache { entries: Shared.new_mutex(Map.new<str, Cached<T>>()), lookups: std.sync.SingleFlight.new() }
+    Cache {
+        entries: Shared.new_mutex(Map.new<str, Cached<T>>()),
+        failures: Shared.new_mutex(Map.new<str, Failure>()),
+        lookups: std.sync.SingleFlight.new(),
+    }
 }
 
 pub fn Cache.release<T: std.Portable>(move c: Cache<T>) {
-    let Cache { entries, lookups } = move c
+    let Cache { entries, failures, lookups } = move c
     Shared.release_mutex(move entries)
+    Shared.release_mutex(move failures)
     lookups.release()
 }
 
 /// The entry of `key` from memory, else from the store, else from `load`.
 ///
-/// Callers that miss on the same key at once share one lookup. A `load` that fails is not kept.
+/// Callers that miss on the same key at once share one lookup. A failed `load` is tried again
+/// after a second.
 pub fn Cache.get_or_load<T: std.Json + std.Clone + std.Storable + std.Portable + std.Shareable>(
     c: Cache<T>,
     key: str,
@@ -66,11 +82,25 @@ priv fn Cache.look_up<T: std.Json + std.Clone + std.Storable + std.Portable>(
 ) -> Cached<T> needs { Store, std.sys.Clock } fails { Unavailable } {
     // Another lookup may have ended between the miss and this one.
     if c.in_memory(key) is .Some(cached) { return cached }
+    if c.failures.with_mutex({ failures => failures.get_cloned(key) }) is .Some(failure) {
+        if failure.expires_at.ns > std.sys.Clock.wall().ns { fail failure.cause.clone() }
+    }
     if stored_entry<T>(key) is .Some(cached) {
         c.keep(key, cached)
         return cached
     }
-    let fresh = load()?
+    let fresh = load() catch {
+        cause => {
+            let failure = Failure {
+                cause: cause.clone(),
+                expires_at: std.time.Timestamp { ns: std.sys.Clock.wall().ns + FAILURE_LIFETIME_NS },
+            }
+            c.failures.with_mutex { mut failures =>
+                let _ = failures.put(key.clone(), failure)
+            }
+            fail cause
+        },
+    }
     let cached = Cached {
         content: Timestamped { data: fresh.data, last_updated: api.calendar.iso_millis(std.sys.Clock.wall()) },
         expires_at: fresh.expires_at,

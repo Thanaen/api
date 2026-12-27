@@ -11,7 +11,7 @@ pub const MCP_CLIENT: str = "mcp"
 /// Events kept while PostHog is slow. Later ones are dropped.
 priv const QUEUE_LIMIT: u64 = 10_000
 priv const BATCH_LIMIT: u64 = 100
-/// Also the longest a shutdown waits for each batch.
+/// Also how long a closed queue may take to empty, give or take the last batch.
 priv const DELIVERY_TIMEOUT_MS: u64 = 5_000
 
 /// One event. `properties` is a JSON object with at least one member.
@@ -100,8 +100,10 @@ pub struct PostHogConfig {
     pub host: str,
 }
 
-/// Sends queued events until `queue` is closed and empty. A batch that fails is dropped.
-pub fn deliver_events(queue: std.sync.Channel<QueuedEvent>, config: PostHogConfig) needs { http.Client, std.sys.Stdio } {
+/// Sends queued events until `queue` is closed and empty, or takes too long to empty. A batch that fails is
+/// dropped.
+pub fn deliver_events(queue: std.sync.Channel<QueuedEvent>, config: PostHogConfig) needs { http.Client, std.sys.Stdio, std.sys.Clock } {
+    let closing: Option<std.time.Timer> = .None
     while (try queue.recv()).ok() is .Some(first) {
         let batch: Vec<QueuedEvent> = [first]
         while batch.len() < BATCH_LIMIT {
@@ -115,11 +117,12 @@ pub fn deliver_events(queue: std.sync.Channel<QueuedEvent>, config: PostHogConfi
             .with_timeout(http.ClientTimeout { total_ms: DELIVERY_TIMEOUT_MS })
         match (try http.Client.execute(request)) {
             .Ok(response) => if !response.is_ok() { report_loss(batch.len(), "HTTP ${response.status}") },
-            .Err(error) => {
-                report_loss(batch.len(), error.describe())
-                // A stopping server has no time to wait for each batch.
-                if queue.is_closed() { return }
-            },
+            .Err(error) => report_loss(batch.len(), error.describe()),
+        }
+        if queue.is_closed() {
+            // A stopping server has no time to wait for every batch.
+            if closing is .Some(timer) && timer.elapsed_ms() >= DELIVERY_TIMEOUT_MS { return }
+            if closing is .None { closing = .Some(std.time.Timer.start()) }
         }
     }
 }

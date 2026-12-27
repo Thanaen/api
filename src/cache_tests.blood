@@ -28,11 +28,13 @@ test "data is loaded once until it expires" {
     }
 }
 
-test "a failed load is not kept" {
+test "a failed load is tried again after a second" {
     provide { std.sys.Clock.Test, Store.None } {
         let cache: Cache<str> = Cache.new()
         defer cache.release()
         assert (try cache.get_or_load("key", { => Result.Err(Unavailable { reason: "down" }) })) is .Err(_)
+        assert (try cache.get_or_load("key", { => Result.Ok(for_a_minute("up")) })) is .Err(_)
+        std.sys.Clock.Test.advance(std.time.nanos(1_000_000_000))
         assert cache.get_or_load("key", { => Result.Ok(for_a_minute("up")) })?.content.data == "up"
     }
 }
