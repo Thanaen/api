@@ -99,9 +99,11 @@ priv const LISTING_PATH: str = "/5-les-paniers-de-saison"
 
 priv fn site() -> api.Upstream { api.Upstream { name: "panierdeladour", origin: "https://www.panierdeladour.com" } }
 
-/// The site publishes new baskets on Saturdays.
-priv fn next_baskets() -> std.time.Timestamp needs { std.sys.Clock } {
-    api.calendar.next_weekly(std.sys.Clock.wall(), .Sat, 1)
+/// The shop edits its baskets on Thursday mornings, and now and then on a Monday morning instead.
+priv fn next_baskets(now: std.time.Timestamp) -> std.time.Timestamp {
+    let monday = api.calendar.next_weekly(now, .Mon, 12)
+    let thursday = api.calendar.next_weekly(now, .Thu, 12)
+    if monday.ns < thursday.ns { monday } else { thursday }
 }
 
 priv fn fetch_listing() -> api.Fresh<Vec<PanierSummary>>
@@ -111,14 +113,15 @@ priv fn fetch_listing() -> api.Fresh<Vec<PanierSummary>>
     // One basket without a readable price must not take the others down.
     for unpriced in listing.skipped { api.Telemetry.record("panier_skipped", unpriced) }
     let complete = listing.skipped.is_empty()
+    let now = std.sys.Clock.wall()
     api.Fresh {
         data: listing.paniers,
-        expires_at: if complete { next_baskets() } else { api.incomplete_expiry(std.sys.Clock.wall()) },
+        expires_at: if complete { next_baskets(now) } else { api.incomplete_expiry(now) },
     }
 }
 
 priv fn fetch_detail(id: u64, url: str) -> api.Fresh<PanierDetail>
     needs { http.Client, api.Telemetry, std.sys.Clock } fails { api.Unavailable }
 {
-    api.Fresh { data: parse_detail(site().fetch(url)?, id)?, expires_at: next_baskets() }
+    api.Fresh { data: parse_detail(site().fetch(url)?, id)?, expires_at: next_baskets(std.sys.Clock.wall()) }
 }

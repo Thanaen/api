@@ -1,0 +1,12 @@
+namespace api.paniers
+
+priv fn expiry_after(now: str) -> str fails { std.Malformed } {
+    api.calendar.iso_millis(next_baskets(std.time.parse_rfc3339(now)?))
+}
+
+test "baskets expire after the shop's Monday and Thursday edits" {
+    assert expiry_after("2026-12-21T11:59:00Z")? == "2026-12-21T12:00:00.000Z"
+    assert expiry_after("2026-12-21T12:00:00Z")? == "2026-12-24T12:00:00.000Z"
+    assert expiry_after("2026-12-24T12:00:00Z")? == "2026-12-28T12:00:00.000Z"
+    assert expiry_after("2026-12-26T01:00:00Z")? == "2026-12-28T12:00:00.000Z"
+}
