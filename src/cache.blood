@@ -25,6 +25,8 @@ pub enum Accept {
     Current,
     /// Also one that expired a short time ago.
     Expired,
+    /// The same, for a caller in no hurry: `load` only runs once the store has answered or given up.
+    Patient,
 }
 
 /// The longest time an entry is answered after its expiry. Shared caches are told the same.
@@ -96,6 +98,7 @@ pub fn Cache.get_or_load<T: std.Json + std.Clone + std.Storable + std.Portable +
     load: () -> Result<Fresh<T>, Unavailable>,
 ) -> Cached<T> needs { Store, std.sys.Clock, std.tasks.Tasks } fails { Unavailable } {
     if c.in_memory(key, accept) is .Some(cached) { return cached }
+    if accept is .Patient && c.find(key, accept)? is .Some(cached) { return cached }
     let found = c.loads.run_cloned(key.clone(), { => try c.find_or_load_alone(key, accept, load) }) catch {
         std.tasks.Cancelled => fail Unavailable { reason: "the server is stopping" },
     }
@@ -150,7 +153,7 @@ pub fn Cache.in_memory<T: std.Clone + std.Storable + std.Portable>(c: Cache<T>, 
 }
 
 priv fn Accept.takes<T>(accept: Accept, cached: Cached<T>) -> bool needs { std.sys.Clock } {
-    !cached.has_expired() || accept is .Expired && cached.stale_until.ns >= std.sys.Clock.wall().ns
+    !cached.has_expired() || !(accept is .Current) && cached.stale_until.ns >= std.sys.Clock.wall().ns
 }
 
 priv fn Cache.look_up<T: std.Json + std.Clone + std.Storable + std.Portable>(c: Cache<T>, key: str) -> Option<Cached<T>>

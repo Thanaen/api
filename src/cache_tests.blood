@@ -4,6 +4,7 @@ priv const MINUTE_NS: i64 = 60_000_000_000
 
 /// A store with one entry, whatever the key, that remembers what is written.
 priv layer Store.Holding(entry: Option<StoredEntry>, written: std.sync.Channel<str>): Store {
+    fn wake() -> bool { true }
     fn read(_key: str) -> Option<StoredEntry> { entry.clone() }
     fn write(key: str, json: str, _expires_at: std.time.Timestamp) {
         let _ = written.try_send("$key=$json")
@@ -14,6 +15,7 @@ priv layer Store.Holding(entry: Option<StoredEntry>, written: std.sync.Channel<s
 priv layer Store.Slow(entry: Option<StoredEntry>, delay_ms: i64, written: std.sync.Channel<str>): Store
     needs { std.tasks.Tasks }
 {
+    fn wake() -> bool { true }
     fn read(_key: str) -> Option<StoredEntry> {
         if (try std.tasks.sleep(std.time.millis(delay_ms))) is .Err(_) { return .None }
         entry.clone()
@@ -224,6 +226,7 @@ test "an expired stored entry only ends the wait of a caller that takes it" {
 
 /// A store with one entry, which reports each query to `asked` and answers it once `answer` is closed.
 priv layer Store.Waiting(entry: StoredEntry, asked: std.sync.Channel<str>, answer: std.sync.Channel<str>): Store {
+    fn wake() -> bool { true }
     fn read(key: str) -> Option<StoredEntry> {
         let _ = asked.try_send(key.clone())
         let _ = (try answer.recv()).ok()
@@ -311,4 +314,21 @@ priv fn slow_load(cache: Cache<str>, accept: Accept, loads: std.sync.Atomic<u64>
         Result.Ok(for_a_minute("loaded"))
     })
     match cached { .Some(found) => .Some(found.content.data.clone()), .None => .None }
+}
+
+test "a patient caller leaves the site alone while the store is slow" {
+    let written: std.sync.Channel<str> = std.sync.Channel.new(4)
+    defer written.release()
+    let slow = SLOW_READ_MS.to_i64() + 100
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, Store.Slow(.Some(STORED.clone()), slow, written) } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        let loads = std.sync.Atomic.new(0u64)
+        let cached = cache.get_or_load("key", .Patient, {
+            => let _ = loads.fetch_add(1, .Relaxed)
+            Result.Ok(for_a_minute("new"))
+        })?
+        assert cached.content.data == "stored"
+        assert loads.load(.Relaxed) == 0
+    }
 }

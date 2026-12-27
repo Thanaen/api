@@ -133,7 +133,7 @@ test "a basket is refreshed with its listing, on the queue of its site" {
         assert server.get("/paniersdeladour/paniers/3").header("cache-control") == .Some(EXPIRED)
         assert refresh_queued(movies) == 0
         paniers.close()
-        refresh_expired(paniers)
+        keep_loaded(paniers, .Paniers)
         assert http.ClientStubCtrl.requests().len() == 2
         assert (server.get("/paniersdeladour/paniers/3").header("cache-control") ?? "").starts_with("public")
     }
@@ -213,6 +213,109 @@ test "a site that is down is asked for its listing once, not for each basket" {
             // As long as a site that hangs takes.
             std.sys.Clock.Test.advance(std.time.nanos(10_000_000_000))
         }
+        assert http.ClientStubCtrl.requests().len() == 1
+    }
+}
+
+/// An empty database that answers if `awake`.
+priv layer Store.Empty(awake: bool): Store {
+    fn wake() -> bool { awake }
+    fn read(_key: str) -> Option<StoredEntry> { .None }
+    fn write(_key: str, _json: str, _expires_at: std.time.Timestamp) {}
+}
+
+/// The two sites as `upstream_works` has them, with the pages of all three baskets.
+priv fn sites_work() needs { http.ClientStubCtrl, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    upstream_works()?
+    let page = std.sys.Fs.read_text("test/fixtures/detail.html")?
+    for path in ["2-le-panier-famille", "3-le-panier-duo", "4-panier-duo-complet"] {
+        http.ClientStubCtrl.on_get("/les-paniers-de-saison/$path.html", 200, page)
+    }
+}
+
+test "a server that starts loads everything before it is asked, and again after the expiry" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Store.Empty(true), Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+    } {
+        sites_work()?
+        let server = http.TestServer.new()?
+        // Each run ends once it has loaded everything and emptied its queue.
+        movies.close()
+        paniers.close()
+        keep_loaded(movies, .Movies)
+        keep_loaded(paniers, .Paniers)
+        let paths = ["/moncine/movies", "/paniersdeladour/paniers", "/paniersdeladour/paniers/4"]
+        http.ClientStubCtrl.clear_requests()
+        for path in paths { assert server.get(path).status == 200 }
+        assert http.ClientStubCtrl.requests().is_empty()
+
+        std.sys.Clock.Test.advance(std.time.nanos(NEXT_BASKETS_NS))
+        load_all(.Movies)
+        load_all(.Paniers)
+        http.ClientStubCtrl.clear_requests()
+        for path in paths { assert server.get(path).header("cache-control") != .Some(EXPIRED) }
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "a server without a database that answers leaves the sites alone when it starts" {
+    let queue = RefreshQueue.new()
+    defer queue.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Store.Empty(false), Telemetry.None, Refreshes.None, Paniers.Live, Cinema.Live
+    } {
+        sites_work()?
+        queue.close()
+        keep_loaded(queue, .Movies)
+        keep_loaded(queue, .Paniers)
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "a new basket is loaded with the list that brings it" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Store.Empty(true), Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+    } {
+        sites_work()?
+        let server = http.TestServer.new()?
+        load_all(.Paniers)
+        std.sys.Clock.Test.advance(std.time.nanos(BASKETS_NS))
+        http.ClientStubCtrl.clear_routes()
+        let old = std.sys.Fs.read_text("test/fixtures/listing.html")?
+        let renamed = std.text.replace(old, "data-id-product=\"2\"", "data-id-product=\"77\"")
+        let listing = std.text.replace(renamed, "/2-le-panier-famille", "/77-le-panier-new")
+        http.ClientStubCtrl.on_get(LISTING_PATH, 200, listing)
+        let page = std.sys.Fs.read_text("test/fixtures/detail.html")?
+        for path in ["77-le-panier-new", "3-le-panier-duo", "4-panier-duo-complet"] {
+            http.ClientStubCtrl.on_get("/les-paniers-de-saison/$path.html", 200, page)
+        }
+        load_all(.Paniers)
+        http.ClientStubCtrl.clear_requests()
+        assert server.get("/paniersdeladour/paniers/77").status == 200
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "a site that is down is asked once when a server starts" {
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.Empty(true),
+        Telemetry.None, Refreshes.None, Paniers.Live, Cinema.Live
+    } {
+        paniers.close()
+        keep_loaded(paniers, .Paniers)
         assert http.ClientStubCtrl.requests().len() == 1
     }
 }

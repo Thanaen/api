@@ -68,13 +68,13 @@ pub fn serve(port: u16, signals: std.sys.SignalWatcher)
     provide { Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, http.SseHub.None, WorkerHandler.Api(available) } {
         scope {
             let workers = fork { pool.run() }
-            let refreshing_movies = fork { refresh_expired(movies) }
-            let refreshing_paniers = fork { refresh_expired(paniers) }
+            let loading_movies = fork { keep_loaded(movies, .Movies) }
+            let loading_paniers = fork { keep_loaded(paniers, .Paniers) }
             let ended: Result<(), Stopped> = try answer_requests(move server, signals, pool, available)
             movies.close()
             paniers.close()
-            refreshing_movies.cancel()
-            refreshing_paniers.cancel()
+            loading_movies.cancel()
+            loading_paniers.cancel()
             pool.close()
             workers.join_ok()
             ended?

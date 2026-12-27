@@ -157,6 +157,7 @@ priv layer Exchange.Worker: http.Exchange needs { http.WorkerHandler } {
 
 /// An empty store that sends the count of available workers each time it is read.
 priv layer Store.Watching(available: std.sync.Shared<std.sync.Atomic<u64>>, seen: std.sync.Channel<u64>): Store {
+    fn wake() -> bool { true }
     fn read(_key: str) -> Option<StoredEntry> {
         let _ = seen.try_send(available.with({ count => count.load(.Relaxed) }))
         .None

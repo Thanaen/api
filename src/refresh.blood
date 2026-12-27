@@ -1,4 +1,4 @@
-/// Fetches expired entries again, beside the requests that were answered with them.
+/// Keeps the entries in memory, and fetches the expired ones again, beside the requests.
 namespace api
 
 /// What the upstream sites provide.
@@ -10,7 +10,7 @@ pub shareable service Refreshes {
     fn request(source: Source);
 }
 
-/// Hands requests to [[refresh_expired]]. Each site has its own queue, so a slow site doesn't delay the
+/// Hands requests to [[keep_loaded]]. Each site has its own queue, so a slow site doesn't delay the
 /// other, and gets one background request at a time.
 pub layer Refreshes.Queued(movies: RefreshQueue, paniers: RefreshQueue): Refreshes needs { std.sys.Clock } {
     fn request(source: Source) {
@@ -57,9 +57,51 @@ priv fn RefreshQueue.add(q: RefreshQueue, source: Source) needs { std.sys.Clock 
     if added { let _ = q.waiting.try_send(source) }
 }
 
-/// Fetches what `queue` asks for until it is closed.
-pub fn refresh_expired(queue: RefreshQueue) needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
-    while (try queue.waiting.recv()).ok() is .Some(source) { queue.refresh(source) }
+/// How often [[keep_loaded]] looks for entries that expired or that it could not load. Less than [[STALE_SECONDS]],
+/// so that requests always find an entry, and much more than the 5 minutes after which an idle database suspends:
+/// data that stays incomplete is read from it each time.
+priv const RELOAD_NS: u64 = 1_800_000_000_000
+
+/// Loads `all`, the main source of a site, at once and again after each expiry, and fetches what `queue` asks for,
+/// until it is closed.
+///
+/// Without a database that answers, it loads nothing: each server that starts would ask the site for everything.
+pub fn keep_loaded(queue: RefreshQueue, all: Source)
+    needs { Paniers, Cinema, Store, Telemetry, std.sys.Clock }
+{
+    let awake = false
+    loop {
+        // Once is enough: what is in memory is current for days, and a query keeps the database from suspending.
+        if !awake { awake = Store.wake() }
+        if awake { load_all(all) }
+        loop {
+            match queue.waiting.recv_timeout(RELOAD_NS) {
+                .Ok(source) => queue.refresh(source),
+                .Err(.Timeout) => break,
+                .Err(.Closed) => return,
+            }
+        }
+    }
+}
+
+/// Puts what `all` stands for in memory. An entry that expired a short time ago is refreshed from the queue, so that
+/// requests get the old one meanwhile.
+priv fn load_all(all: Source) needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+    try {
+        match all {
+            .Movies => { let _ = Cinema.programme(.Patient)? },
+            .Paniers => {
+                let listing = Paniers.listing(.Patient)?
+                // Only the current one has the new baskets.
+                if listing.has_expired() { listing = Paniers.listing(.Current)? }
+                // The first failure ends it: a site that hangs would take its timeout for each basket.
+                for panier in listing.content.data { let _ = Paniers.detail(panier.id, .Patient)? }
+            },
+            .Panier(_) => {},
+        }
+    } catch {
+        Unavailable { reason } => Telemetry.record_exception("Unavailable", reason, ExceptionContext { operation: "load" }),
+    }
 }
 
 pub fn RefreshQueue.refresh(q: RefreshQueue, source: Source) needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
