@@ -1,0 +1,29 @@
+namespace api.calendar
+
+priv fn at(text: str) -> std.time.Timestamp fails { std.Malformed } { std.time.parse_rfc3339(text)? }
+
+test "next_weekly finds the coming reset" {
+    let next = next_weekly(at("2026-12-27T10:45:32Z")?, .Sat, 1)
+    assert iso_millis(next) == "2027-01-02T01:00:00.000Z"
+    let later_today = next_weekly(at("2026-12-26T00:30:00Z")?, .Sat, 1)
+    assert iso_millis(later_today) == "2026-12-26T01:00:00.000Z"
+}
+
+test "next_weekly waits a week when the reset is now" {
+    let next = next_weekly(at("2026-12-26T01:00:00Z")?, .Sat, 1)
+    assert iso_millis(next) == "2027-01-02T01:00:00.000Z"
+}
+
+test "next_weekly never expires data in less than a minute" {
+    let next = next_weekly(at("2026-12-26T00:59:50Z")?, .Sat, 1)
+    assert iso_millis(next) == "2026-12-26T01:00:50.000Z"
+}
+
+test "latest stays on the day itself" {
+    assert std.time.format_date(latest(at("2026-12-29T00:10:00Z")?, .Tue)) == "2026-12-29"
+    assert std.time.format_date(latest(at("2026-12-28T23:59:59Z")?, .Tue)) == "2026-12-22"
+}
+
+test "iso_millis cuts below the millisecond" {
+    assert iso_millis(at("2026-03-28T10:30:00.0129Z")?) == "2026-03-28T10:30:00.012Z"
+}

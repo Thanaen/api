@@ -14,7 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/setup-blood
       - run: bun install
+      - run: bun run build
       - run: bun run test:integration
       - name: Create issue on failure
         if: failure()

@@ -1,0 +1,279 @@
+/// The MCP endpoint, over Streamable HTTP without sessions.
+///
+/// It serves the revisions that start with a handshake and the one that dropped it, 2026-07-28.
+namespace api.mcp
+
+/// How long clients may keep the list of tools, which only changes with a deployment.
+priv const CATALOG_TTL_MS: u64 = 300_000
+/// A longer batch would let one request ask for any amount of work.
+priv const BATCH_LIMIT: u64 = 100
+
+/// What answering an MCP client takes.
+pub bundle Backend = { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock }
+
+/// The answer to any request on the endpoint.
+pub fn respond(req: http.Request) -> http.Response needs { Backend } {
+    let origin = Origin.of(req.header("origin"))
+    let response = match origin {
+        .Malformed => refuse(403, SERVER_ERROR, "Invalid Origin header"),
+        .Untrusted { host } => refuse(403, SERVER_ERROR, "Invalid Origin: $host"),
+        .Absent | .Trusted(_) => match req.method() {
+            .Post => post(req),
+            .Options => http.Response.no_content(),
+            _ => http.Response.empty(405).with_header("allow", "POST, OPTIONS"),
+        },
+    }
+    let shared = response
+        .with_header("access-control-allow-methods", "POST, OPTIONS")
+        .with_header("access-control-allow-headers", "Content-Type, mcp-protocol-version, mcp-method, mcp-name")
+        .with_header("access-control-expose-headers", "mcp-protocol-version")
+        .with_header("vary", "Origin")
+    match origin {
+        .Trusted(website) => shared.with_header("access-control-allow-origin", website),
+        _ => shared,
+    }
+}
+
+/// A refusal of a request as a whole.
+priv fn refuse(status: u16, code: i64, message: str) -> http.Response {
+    failed(status, .Null, Failure { code, message: message.clone() })
+}
+
+priv fn failed(status: u16, id: std.json.Value, move failure: Failure) -> http.Response {
+    json(status, answer_message(id, Result.Err(move failure)))
+}
+
+priv fn json(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_content_type("application/json")
+}
+
+/// `messages` as a stream of events that ends at once.
+priv fn event_stream(messages: Vec<str>) -> http.Response {
+    let events = ""
+    for message in messages { events.push("event: message\ndata: $message\n\n") }
+    http.Response.text(200, move events)
+        .with_content_type("text/event-stream")
+        .with_header("cache-control", "no-cache, no-transform")
+        .with_header("x-accel-buffering", "no")
+}
+
+priv fn post(req: http.Request) -> http.Response needs { Backend } {
+    if !is_json(req.header("content-type") ?? "") {
+        return refuse(415, SERVER_ERROR, "Unsupported Media Type: Content-Type must be application/json")
+    }
+    let body = std.json.Value.parse_bytes(req.body_bytes()) catch {
+        std.json.Bad { .. } => return refuse(400, PARSE_ERROR, "Parse error: Invalid JSON"),
+    }
+    let headers = headers_of(req)
+    if body is .List { items } {
+        if items.len() > BATCH_LIMIT {
+            return refuse(400, INVALID_REQUEST, "Bad Request: JSON-RPC batch exceeds the maximum of $BATCH_LIMIT messages")
+        }
+        if items.len() == 0 { return refuse(400, INVALID_REQUEST, "Bad Request: empty JSON-RPC batch") }
+        let messages: Vec<Message> = []
+        for i in 0..items.len() {
+            messages.push(parse_message(items[i]) catch {
+                NotAMessage { .. } => return refuse(400, INVALID_REQUEST, "Bad Request: JSON-RPC batch contains an invalid message"),
+            })
+        }
+        return answer_batch(req, headers, messages)
+    }
+    let message = parse_message(body) catch {
+        NotAMessage { id } => return failed(400, id, Failure {
+            code: INVALID_REQUEST,
+            message: "Bad Request: the request body is not a valid JSON-RPC message",
+        }),
+    }
+    match message {
+        .Request { id, call } => match (try is_modern(call, headers)) {
+            .Ok(true) => answer_modern(id, call),
+            .Ok(false) => answer_legacy(req, headers, [message]),
+            .Err(failure) => failed(400, id, failure.clone()),
+        },
+        .Notification { .. } => if names_modern(headers) { http.Response.empty(202) } else { answer_legacy(req, headers, [message]) },
+        .Answer => answer_legacy(req, headers, [message]),
+    }
+}
+
+/// Whether `content_type` is JSON, whatever its parameters.
+priv fn is_json(content_type: str) -> bool {
+    let end = (try std.text.find(content_type, ";")).ok() ?? content_type.len()
+    api.trimmed(content_type[..end]).eq_ignore_ascii_case("application/json")
+}
+
+// Revisions with a handshake
+
+priv fn answer_batch(req: http.Request, headers: Headers, messages: Vec<Message>) -> http.Response needs { Backend } {
+    for message in messages {
+        let .Request { call, .. } = message else { continue }
+        if names_modern(headers) || names_version(call) {
+            return refuse(400, INVALID_REQUEST, "Bad Request: JSON-RPC batches may not contain requests for protocol revision $MODERN_VERSION or later")
+        }
+        if call.method == "initialize" && messages.len() > 1 {
+            return refuse(400, INVALID_REQUEST, "Invalid Request: Only one initialization request is allowed")
+        }
+    }
+    answer_legacy(req, headers, messages)
+}
+
+/// Answers every request among `messages`, each in its own event.
+priv fn answer_legacy(req: http.Request, headers: Headers, messages: Vec<Message>) -> http.Response needs { Backend } {
+    let accepted = std.text.lower(req.header("accept") ?? "")
+    if !std.text.contains(accepted, "application/json") || !std.text.contains(accepted, "text/event-stream") {
+        return refuse(406, SERVER_ERROR, "Not Acceptable: Client must accept both application/json and text/event-stream")
+    }
+    let starts = messages[0] is .Request { call, .. } && call.method == "initialize"
+    if headers.version is .Some(version) && !starts && !is_legacy(version) {
+        return refuse(400, SERVER_ERROR, "Bad Request: Unsupported protocol version: $version (supported versions: ${std.text.join(LEGACY_VERSIONS.to_vec(), ", ")})")
+    }
+    let answers: Vec<str> = []
+    for message in messages {
+        if message is .Request { id, call } { answers.push(answer_message(id, try legacy_result(call))) }
+    }
+    if answers.is_empty() { http.Response.empty(202) } else { event_stream(answers) }
+}
+
+priv fn is_legacy(version: str) -> bool {
+    for known in LEGACY_VERSIONS { if version == known { return true } }
+    false
+}
+
+priv fn legacy_result(call: Call) -> std.json.Value needs { Backend } fails { Failure } {
+    match call.method {
+        "initialize" => initialize(call)?,
+        "ping" => value_of(Nothing {}),
+        "tools/list" => value_of(ToolList { tools: tool_definitions() }),
+        "tools/call" => value_of(call_tool(call)?),
+        _ => fail unknown_method(),
+    }
+}
+
+priv fn unknown_method() -> Failure { Failure { code: METHOD_NOT_FOUND, message: "Method not found" } }
+
+priv fn initialize(call: Call) -> std.json.Value fails { Failure } {
+    let version = parameter(call, "protocolVersion")
+    let .Some(wanted) = as_text(version) else { fail wrong_type("initialize", "protocolVersion", "string", version) }
+    for key in ["capabilities", "clientInfo"] {
+        let given = parameter(call, key)
+        if type_name(given) != "object" { fail wrong_type("initialize", key, "object", given) }
+    }
+    value_of(Handshake { protocol_version: if is_legacy(wanted) { wanted } else { LEGACY_VERSIONS[0] } })
+}
+
+@derive(Copy, std.Json)
+priv struct Nothing {}
+
+@derive(std.Json)
+priv struct ToolList {
+    tools: Vec<ToolDefinition>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Handshake {
+    protocol_version: str,
+    capabilities: Capabilities = Capabilities {},
+    server_info: ServerInfo = ServerInfo {},
+}
+
+@derive(Copy, std.Json)
+priv struct Capabilities {
+    tools: ToolsCapability = ToolsCapability {},
+}
+
+/// The tools are fixed when the server is built. A client told otherwise would hold a stream open to hear
+/// of changes.
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ToolsCapability {
+    list_changed: bool = false,
+}
+
+@derive(std.Json)
+priv struct ServerInfo {
+    name: str = "thanaen-api",
+    version: str = "1.0.0",
+}
+
+// Revision 2026-07-28
+
+priv fn answer_modern(id: std.json.Value, call: Call) -> http.Response needs { Backend } {
+    if call.method == "subscriptions/listen" { return end_subscription(id, call) }
+    let outcome = try modern_result(call)
+    let status: u16 = if outcome is .Err(failure) && failure.code == METHOD_NOT_FOUND { 404 } else { 200 }
+    json(status, answer_message(id, outcome))
+}
+
+priv fn modern_result(call: Call) -> std.json.Value needs { Backend } fails { Failure } {
+    match call.method {
+        "server/discover" => value_of(Completed {
+            supported_versions: [MODERN_VERSION],
+            capabilities: .Some(Capabilities {}),
+            ttl_ms: .Some(CATALOG_TTL_MS),
+            cache_scope: "public",
+        }),
+        "tools/list" => value_of(Completed {
+            tools: tool_definitions(),
+            ttl_ms: .Some(CATALOG_TTL_MS),
+            cache_scope: "public",
+        }),
+        "tools/call" => {
+            let answer = call_tool(call)?
+            value_of(Completed { content: answer.content, is_error: answer.is_error })
+        },
+        _ => fail unknown_method(),
+    }
+}
+
+/// A result in this revision. Each method fills in its own part.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Completed {
+    @std.Json(omit_empty) supported_versions: Vec<str> = [],
+    @std.Json(omit_empty) capabilities: Option<Capabilities> = .None,
+    @std.Json(omit_empty) tools: Vec<ToolDefinition> = [],
+    @std.Json(omit_empty) content: Vec<TextPart> = [],
+    @std.Json(omit_empty) is_error: Option<bool> = .None,
+    result_type: str = "complete",
+    @std.Json(omit_empty) ttl_ms: Option<u64> = .None,
+    @std.Json(omit_empty) cache_scope: str = "",
+    @std.Json(rename: "_meta") meta: ResultMeta = ResultMeta {},
+}
+
+@derive(std.Json)
+priv struct ResultMeta {
+    @std.Json(rename: "io.modelcontextprotocol/subscriptionId", omit_empty) subscription_id: Option<std.json.Value> = .None,
+    @std.Json(rename: "io.modelcontextprotocol/serverInfo") server_info: ServerInfo = ServerInfo {},
+}
+
+/// Accepts a subscription and completes it at once. There is nothing to notify, and a stream left open would
+/// last until the platform cuts it.
+priv fn end_subscription(id: std.json.Value, call: Call) -> http.Response {
+    if type_name(parameter(call, "notifications")) != "object" {
+        return failed(200, id, Failure {
+            code: INVALID_PARAMS,
+            message: "Invalid params: 'notifications' is required and must be a valid SubscriptionFilter",
+        })
+    }
+    let accepted = Acknowledged { params: AcknowledgedParams { meta: SubscriptionMeta { subscription_id: id.clone() } } }
+    let ended = Completed { meta: ResultMeta { subscription_id: .Some(id.clone()) } }
+    event_stream([std.json.encode(accepted), answer_message(id, Result.Ok(value_of(ended)))])
+}
+
+@derive(std.Json)
+priv struct Acknowledged {
+    jsonrpc: str = "2.0",
+    method: str = "notifications/subscriptions/acknowledged",
+    params: AcknowledgedParams,
+}
+
+@derive(std.Json)
+priv struct AcknowledgedParams {
+    notifications: Nothing = Nothing {},
+    @std.Json(rename: "_meta") meta: SubscriptionMeta,
+}
+
+@derive(std.Json)
+priv struct SubscriptionMeta {
+    @std.Json(rename: "io.modelcontextprotocol/subscriptionId") subscription_id: std.json.Value,
+}

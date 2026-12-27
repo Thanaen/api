@@ -1,0 +1,84 @@
+/// SQL over the HTTP endpoint that Neon puts in front of Postgres.
+namespace api.neon
+
+/// A database and the endpoint that takes its queries.
+pub struct Database {
+    priv connection: std.Redacted<str>,
+    priv endpoint: str,
+}
+
+/// A query failed, or its answer could not be read. `reason` never holds the connection string.
+@derive(Eq, Show)
+pub struct QueryFailed {
+    pub reason: str,
+}
+
+/// One statement. Every parameter is text that Postgres casts to the type it needs.
+@derive(std.Json)
+pub struct Query {
+    pub query: str,
+    pub params: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct Batch {
+    queries: Vec<Query>,
+}
+
+@derive(std.Json)
+priv struct Answer<Row> {
+    rows: Vec<Row>,
+}
+
+@derive(std.Json)
+priv struct Refusal {
+    message: str,
+}
+
+/// The database that `url` names. `endpoint` replaces the one Neon derives from its host.
+pub fn Database.from_url(url: str, endpoint: Option<str>) -> Database fails { std.Malformed } {
+    let connection = std.Redacted.new(url.clone())
+    if endpoint is .Some(local) { return Database { connection, endpoint: local.clone() } }
+    let credentials_end = std.text.rfind(url, "@") ?? fail std.Malformed { at: 0 }
+    let after: view str = url[credentials_end + 1..]
+    let host: view str = after[..after.skip_bytes(0, { b => b != '/' && b != ':' && b != '?' })]
+    let first_dot = std.text.find(host, ".") ?? fail std.Malformed { at: credentials_end }
+    Database { connection, endpoint: "https://api${host[first_dot..]}/sql" }
+}
+
+/// Runs `query` and reads each row it returns as a `Row`.
+pub fn Database.rows<Row: std.Json>(db: Database, query: Query, timeout_ms: u64) -> Vec<Row>
+    needs { http.Client } fails { QueryFailed }
+{
+    let text = db.send(std.json.encode(query), timeout_ms)?
+    let answer: Answer<Row> = std.json.decode(text) catch {
+        bad => fail QueryFailed { reason: "unreadable answer: ${bad.format()}" },
+    }
+    answer.rows
+}
+
+/// Runs `queries` in one transaction.
+pub fn Database.batch(db: Database, move queries: Vec<Query>, timeout_ms: u64)
+    needs { http.Client } fails { QueryFailed }
+{
+    let _ = db.send(std.json.encode(Batch { queries }), timeout_ms)?
+}
+
+priv fn Database.send(db: Database, body: str, timeout_ms: u64) -> str needs { http.Client } fails { QueryFailed } {
+    let request: http.ClientRequest = try {
+        http.ClientRequest.post(db.endpoint)
+            .with_json_body(body)
+            .with_timeout(http.ClientTimeout { total_ms: timeout_ms })
+            .with_header("Neon-Connection-String", db.connection.expose())?
+            .with_header("Neon-Raw-Text-Output", "true")?
+    } catch {
+        _ => fail QueryFailed { reason: "the connection string can't be sent in a header" },
+    }
+    let response = http.Client.execute(request) catch {
+        error => fail QueryFailed { reason: error.describe() },
+    }
+    let text = std.text.from_utf8_lossy(response.bytes())
+    if response.is_ok() { return text }
+    let refusal: Refusal = std.json.decode(text) ?? Refusal { message: "no message" }
+    fail QueryFailed { reason: "HTTP ${response.status}: ${refusal.message}" }
+}

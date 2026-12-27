@@ -1,17 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import app from "../src";
+import { serverUrl } from "./server";
 
-// Runs in process by default. Set API_URL to run the same checks against a
-// deployed server, such as the compiled binary or its container.
-const apiUrl = process.env.API_URL;
-
-async function request(path: string, init?: RequestInit): Promise<Response> {
-  if (apiUrl) return fetch(new URL(path, apiUrl), { redirect: "manual", ...init });
-  // autoHead() registers its routes asynchronously.
-  await app.modules;
-  return app.handle(new Request(new URL(path, "http://test.local"), init));
-}
+const url = await serverUrl();
+const request = (path: string, init?: RequestInit) =>
+  fetch(new URL(path, url), { redirect: "manual", ...init });
 
 describe("app", () => {
   test("redirects the root to the website", async () => {
@@ -25,6 +18,14 @@ describe("app", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
     expect(await response.text()).toBe("");
+  });
+
+  test("accepts as many headers as a browser and proxies can send", async () => {
+    const headers = Object.fromEntries(
+      Array.from({ length: 100 }, (_, i) => [`x-header-${i}`, "v".repeat(100)]),
+    );
+    const response = await request("/openapi/json", { headers });
+    expect(response.status).toBe(200);
   });
 
   test("answers unknown routes with the NOT_FOUND text body", async () => {

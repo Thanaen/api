@@ -1,0 +1,100 @@
+namespace api.cinema
+
+priv const SCHEDULE_PATH: str = "/api/gatsby-source-boxofficeapi/schedule"
+priv const MOVIES_PATH: str = "/api/gatsby-source-boxofficeapi/movies"
+
+priv fn upstream_answers(schedule: str, movies: str) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_get(SCHEDULE_PATH, 200, schedule)
+    http.ClientStubCtrl.on_get(MOVIES_PATH, 200, movies)
+}
+
+test "slugs are the ones of the site" {
+    assert slugify("Marsupilami") == "marsupilami"
+    assert slugify("L'Été à Paris : le film !") == "l-ete-a-paris-le-film"
+    assert slugify("") == ""
+}
+
+test "the schedule covers the week that starts on Tuesday" {
+    let url = schedule_url(std.time.parse_rfc3339("2026-12-27T10:00:00Z")?)
+    assert std.text.contains(url, "/schedule?from=2026-12-22T03:00:00&theaters=%7B%22id%22%3A%22P9022%22")
+    assert url.ends_with("&to=2026-12-29T03:00:00")
+}
+
+test "every id of the schedule is asked for" {
+    assert movies_url(["317669", "327878"]).ends_with("/movies?basic=false&castingLimit=3&ids=317669&ids=327878")
+}
+
+test "a schedule lists the ids of its movies" {
+    let schedule = provide { std.sys.SystemFs } { std.sys.Fs.read_text("test/fixtures/cinema-schedule.json")? }
+    let ids = parse_schedule(schedule)?
+    ids.sort()
+    assert ids == ["1000016304", "317669", "327878"]
+    assert (try parse_schedule("{}")) is .Err(_)
+}
+
+test "a movie has every field" {
+    let movies = provide { std.sys.SystemFs } { std.sys.Fs.read_text("test/fixtures/cinema-movies.json")? }
+    assert parse_movies(movies)?[0] == Movie {
+        id: "317669",
+        title: "Marsupilami",
+        genres: "Comédie, Aventure, Famille",
+        production: "Pathé Films",
+        casting: ["Philippe Lacheau", "Jamel Debbouze", "Élodie Fontan"],
+        direction: ["Philippe Lacheau"],
+        poster: "https://all.web.img.acsta.net/img/b2/cb/b2cb998b62863d43cdd9a5f49c5ea4e6.jpg",
+        release_date: "2026-02-04T00:00:00.000Z",
+        runtime: 5940,
+        synopsis: "Pour sauver son emploi, David accepte un plan foireux.",
+        url: "https://www.moncine-anglet.com/movies/317669-marsupilami/",
+    }
+}
+
+test "fields that the site leaves out are empty" {
+    let movies = parse_movies("[{\"id\":\"999\",\"title\":\"Test\",\"studio\":null,\"casting\":null}]")?
+    assert movies == [Movie {
+        id: "999",
+        title: "Test",
+        genres: "",
+        production: "",
+        casting: [],
+        direction: [],
+        poster: "",
+        release_date: "",
+        runtime: 0,
+        synopsis: "",
+        url: "https://www.moncine-anglet.com/movies/999-test/",
+    }]
+}
+
+test "an incomplete programme is asked for again after five minutes" {
+    let one_movie = "[{\"id\":\"1\",\"title\":\"A\"}]"
+    let two_scheduled = "{\"P9022\":{\"schedule\":{\"1\":{},\"2\":{}}}}"
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
+        api.Cinema.Live
+    } {
+        upstream_answers("{\"P9022\":{\"schedule\":{}}}", "[]")
+        assert api.Cinema.list()?.content.data.is_empty()
+
+        std.sys.Clock.Test.advance(std.time.nanos(301_000_000_000))
+        upstream_answers(two_scheduled, one_movie)
+        assert api.Cinema.list()?.content.data.len() == 1
+        assert api.Cinema.find("1")? is .Some(_)
+        assert api.Cinema.find("2")? is .None
+
+        std.sys.Clock.Test.advance(std.time.nanos(301_000_000_000))
+        upstream_answers(two_scheduled, "[{\"id\":\"1\"},{\"id\":\"2\"}]")
+        assert api.Cinema.find("2")? is .Some(_)
+    }
+}
+
+test "a programme without any of its movies is an upstream failure" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
+        api.Cinema.Live
+    } {
+        upstream_answers("{\"P9022\":{\"schedule\":{\"1\":{}}}}", "[]")
+        assert (try api.Cinema.list()) is .Err(_)
+    }
+}

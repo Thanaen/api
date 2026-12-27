@@ -1,0 +1,43 @@
+/// What the environment decides.
+namespace api
+
+pub struct Settings {
+    pub port: u16,
+    pub database: Option<api.neon.Database>,
+    pub posthog: Option<PostHogConfig>,
+    /// Whether the database or PostHog is a local stand-in, which has no certificate.
+    pub local_services: bool,
+}
+
+/// A variable that holds something unusable.
+pub struct BadSetting {
+    pub name: str,
+}
+
+priv const DEFAULT_PORT: u16 = 3000
+priv const DEFAULT_POSTHOG_HOST: str = "https://us.i.posthog.com"
+
+pub fn Settings.from_env() -> Settings needs { std.sys.Env } fails { BadSetting } {
+    let port = match std.sys.Env.var_non_empty("PORT") {
+        .Some(text) => std.num.parse_u16(text) catch { _ => fail BadSetting { name: "PORT" } },
+        .None => DEFAULT_PORT,
+    }
+    let endpoint = std.sys.Env.var_non_empty("NEON_LOCAL_FETCH_ENDPOINT")
+    let database: Option<api.neon.Database> = match std.sys.Env.var_non_empty("DATABASE_URL") {
+        .Some(url) => .Some(api.neon.Database.from_url(url, endpoint) catch {
+            _ => fail BadSetting { name: "DATABASE_URL" },
+        }),
+        .None => .None,
+    }
+    let host = std.sys.Env.var_non_empty("POSTHOG_HOST") ?? DEFAULT_POSTHOG_HOST
+    let posthog: Option<PostHogConfig> = match std.sys.Env.var_non_empty("POSTHOG_API_KEY") {
+        .Some(key) => .Some(PostHogConfig { api_key: std.Redacted.new(key), host: std.text.strip_suffix(host, "/") ?? host.clone() }),
+        .None => .None,
+    }
+    Settings { port, database, posthog, local_services: endpoint is .Some(_) || host.starts_with("http://") }
+}
+
+/// How the HTTP client may connect.
+pub fn Settings.transport(settings: Settings) -> http.ClientReactorConfig {
+    http.ClientReactorConfig { allow_http: settings.local_services, allow_private_ips: settings.local_services }
+}

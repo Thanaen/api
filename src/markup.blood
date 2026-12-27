@@ -1,0 +1,270 @@
+/// A small HTML reader for the pages the API scrapes.
+///
+/// It keeps elements in document order with their depth range, so a query is one scan over a slice.
+/// It recovers from unclosed and stray tags the way these pages need, not the way a browser does.
+namespace api.markup
+
+/// Elements that never have content.
+priv const VOID_TAGS: [str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+]
+
+/// Elements whose content is not markup.
+priv const RAW_TAGS: [str; 3] = ["script", "style", "textarea"]
+
+/// Opening one of these closes an open one of the same name.
+priv const SELF_CLOSING_TAGS: [str; 5] = ["p", "li", "td", "th", "tr"]
+
+priv struct Attribute {
+    name: str,
+    value: str,
+}
+
+priv struct Element {
+    tag: str,
+    attributes: Vec<Attribute>,
+    /// The elements inside this one are `index + 1 .. end`.
+    end: u64,
+    /// The text inside this one is `texts[text_start..text_end]`.
+    text_start: u64,
+    text_end: u64,
+}
+
+/// A parsed page.
+pub struct Document {
+    priv elements: Vec<Element>,
+    priv texts: Vec<str>,
+}
+
+/// An element of a [[Document]].
+@derive(Copy, Eq)
+pub struct Node {
+    priv index: u64,
+}
+
+/// What an element must have to match. Empty fields match anything.
+pub struct Selector {
+    pub tag: str = "",
+    pub id: str = "",
+    pub classes: Vec<str> = [],
+    pub itemprop: str = "",
+}
+
+priv fn is_one_of(tag: str, tags: [str]) -> bool { tags.any({ candidate => candidate == tag }) }
+
+priv fn is_space(b: u8) -> bool { std.text.is_ascii_space(b) }
+
+/// The offset of the first byte from `at` that `stop` accepts, or the end.
+priv fn scan(source: [u8], at: u64, stop: u8 -> bool) -> u64 {
+    let i = at
+    while i < source.len() && !stop(source[i]) { i += 1 }
+    i
+}
+
+/// `source[from..to]` as text, with entities decoded.
+priv fn decoded(source: [u8], from: u64, to: u64, context: html.DecodeContext) -> str {
+    html.decode_entities_in(std.text.from_utf8_lossy(source[from..to]), context)
+}
+
+priv struct Tag {
+    name: str,
+    attributes: Vec<Attribute> = [],
+    self_closed: bool = false,
+    /// The offset after the tag's `>`.
+    end: u64,
+}
+
+/// Reads the opening tag whose name starts at `start`.
+priv fn read_tag(source: [u8], start: u64) -> Tag {
+    let name_end = scan(source, start, { b => is_space(b) || b == '>' || b == '/' })
+    let tag = Tag { name: std.text.lower(std.text.from_utf8_lossy(source[start..name_end])), end: name_end }
+    let at = name_end
+    loop {
+        at = scan(source, at, { b => !is_space(b) })
+        if at >= source.len() { break }
+        if source[at] == '>' {
+            at += 1
+            break
+        }
+        if source[at] == '/' {
+            tag.self_closed = true
+            at += 1
+            continue
+        }
+        tag.self_closed = false
+        // A stray `=` starts a name, so every round moves on.
+        let key_end = scan(source, at + 1, { b => is_space(b) || b == '=' || b == '>' || b == '/' })
+        let key = std.text.lower(std.text.from_utf8_lossy(source[at..key_end]))
+        at = scan(source, key_end, { b => !is_space(b) })
+        if at >= source.len() || source[at] != '=' {
+            tag.attributes.push(Attribute { name: move key, value: "" })
+            continue
+        }
+        at = scan(source, at + 1, { b => !is_space(b) })
+        if at >= source.len() { break }
+        let quote = source[at]
+        let quoted = quote == '"' || quote == '\''
+        let from = if quoted { at + 1 } else { at }
+        let to = if quoted {
+            scan(source, from, { b => b == quote })
+        } else {
+            scan(source, from, { b => is_space(b) || b == '>' })
+        }
+        tag.attributes.push(Attribute { name: move key, value: decoded(source, from, to, .Attribute) })
+        at = if quoted { std.num.min(to + 1, source.len()) } else { to }
+    }
+    tag.end = at
+    tag
+}
+
+/// Ends every element still open from position `depth` of `open`.
+priv fn Document.close_from(mut d: Document, mut open: Vec<u64>, depth: u64) {
+    while open.len() > depth {
+        let index = open[open.len() - 1]
+        d.elements[index].end = d.elements.len()
+        d.elements[index].text_end = d.texts.len()
+        open.truncate(open.len() - 1)
+    }
+}
+
+/// The position in `open` of the innermost open `tag`.
+priv fn Document.innermost(d: Document, open: Vec<u64>, tag: str) -> Option<u64> {
+    let i = open.len()
+    while i > 0 {
+        i -= 1
+        if d.elements[open[i]].tag == tag { return .Some(i) }
+    }
+    .None
+}
+
+/// Where the raw content of `tag` that starts at `from` stops: at its closing tag, or the end.
+priv fn raw_end(page: str, from: u64, tag: str) -> u64 {
+    std.text.find_fold_from(page, "</$tag", from) ?? page.len()
+}
+
+priv fn Document.push_text(mut d: Document, source: [u8], from: u64, to: u64) {
+    if to > from { d.texts.push(decoded(source, from, to, .Data)) }
+}
+
+pub fn Document.parse(page: str) -> Document {
+    let source: [u8] = page
+    let d = Document { elements: [], texts: [] }
+    let open: Vec<u64> = []
+    let at: u64 = 0
+    while at < source.len() {
+        let mark = scan(source, at, { b => b == '<' })
+        d.push_text(source, at, mark)
+        if mark + 1 >= source.len() { break }
+        let next = source[mark + 1]
+        if std.text.matches_at(page, mark, "<!--") {
+            at = match (try std.text.find_from(page, "-->", mark + 4)) {
+                .Ok(end) => end + 3,
+                .Err(_) => source.len(),
+            }
+        } else if next == '!' || next == '?' {
+            at = std.num.min(scan(source, mark, { b => b == '>' }) + 1, source.len())
+        } else if next == '/' {
+            let name_end = scan(source, mark + 2, { b => is_space(b) || b == '>' })
+            let name = std.text.lower(std.text.from_utf8_lossy(source[mark + 2..name_end]))
+            if d.innermost(open, name) is .Some(depth) { d.close_from(mut open, depth) }
+            at = std.num.min(scan(source, name_end, { b => b == '>' }) + 1, source.len())
+        } else if std.text.is_ascii_alpha(next) {
+            let tag = read_tag(source, mark + 1)
+            at = tag.end
+            if is_one_of(tag.name, SELF_CLOSING_TAGS) {
+                d.close_same(mut open, tag.name)
+            }
+            let childless = tag.self_closed || is_one_of(tag.name, VOID_TAGS)
+            let raw = !childless && is_one_of(tag.name, RAW_TAGS)
+            let index = d.elements.len()
+            d.elements.push(Element {
+                tag: tag.name.clone(),
+                attributes: tag.attributes,
+                end: index + 1,
+                text_start: d.texts.len(),
+                text_end: d.texts.len(),
+            })
+            if raw {
+                at = raw_end(page, at, tag.name)
+            }
+            if !childless { open.push(index) }
+        } else {
+            d.push_text(source, mark, mark + 1)
+            at = mark + 1
+        }
+    }
+    d.close_from(mut open, 0)
+    d
+}
+
+/// Closes an open `tag` that a new one ends, unless a table or list between them holds the new one.
+priv fn Document.close_same(mut d: Document, mut open: Vec<u64>, tag: str) {
+    if d.innermost(open, tag) is .Some(depth) {
+        for i in depth + 1..open.len() {
+            if is_one_of(d.elements[open[i]].tag, ["table", "ul", "ol", "div"]) { return }
+        }
+        d.close_from(mut open, depth)
+    }
+}
+
+priv fn Element.attribute(e: Element, name: str) -> Option<view str> from { e } {
+    for i in 0..e.attributes.len() {
+        if e.attributes[i].name == name { return .Some(e.attributes[i].value) }
+    }
+    .None
+}
+
+priv fn Element.matches(e: Element, want: Selector) -> bool {
+    if want.tag != "" && e.tag != want.tag { return false }
+    if want.id != "" && (e.attribute("id") ?? "") != want.id { return false }
+    if want.itemprop != "" && (e.attribute("itemprop") ?? "") != want.itemprop { return false }
+    if want.classes.is_empty() { return true }
+    let have = std.text.split_whitespace((e.attribute("class") ?? "").to_owned())
+    want.classes.all({ class => have.contains(class) })
+}
+
+/// Every match in the page, in order.
+pub fn Document.all(d: Document, want: Selector) -> Vec<Node> {
+    d.matches_between(0, d.elements.len(), want)
+}
+
+/// The first match in the page.
+pub fn Document.first(d: Document, want: Selector) -> Option<Node> {
+    d.first_between(0, d.elements.len(), want)
+}
+
+/// Every match inside `node`, in order.
+pub fn Document.all_in(d: Document, node: Node, want: Selector) -> Vec<Node> {
+    d.matches_between(node.index + 1, d.elements[node.index].end, want)
+}
+
+/// The first match inside `node`.
+pub fn Document.first_in(d: Document, node: Node, want: Selector) -> Option<Node> {
+    d.first_between(node.index + 1, d.elements[node.index].end, want)
+}
+
+priv fn Document.matches_between(d: Document, from: u64, to: u64, want: Selector) -> Vec<Node> {
+    [Node { index } for index in from..to if d.elements[index].matches(want)]
+}
+
+priv fn Document.first_between(d: Document, from: u64, to: u64, want: Selector) -> Option<Node> {
+    for index in from..to {
+        if d.elements[index].matches(want) { return .Some(Node { index }) }
+    }
+    .None
+}
+
+/// All the text inside `node`, entities decoded.
+pub fn Document.text(d: Document, node: Node) -> str {
+    let out = ""
+    for i in d.elements[node.index].text_start..d.elements[node.index].text_end {
+        out.push(d.texts[i])
+    }
+    out
+}
+
+/// The value of attribute `name` on `node`, or `""`.
+pub fn Document.attribute(d: Document, node: Node, name: str) -> str {
+    (d.elements[node.index].attribute(name) ?? "").to_owned()
+}

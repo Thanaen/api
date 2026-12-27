@@ -1,0 +1,130 @@
+/// The JSON-RPC messages that MCP exchanges.
+namespace api.mcp
+
+priv const PARSE_ERROR: i64 = -32700
+priv const INVALID_REQUEST: i64 = -32600
+priv const METHOD_NOT_FOUND: i64 = -32601
+priv const INVALID_PARAMS: i64 = -32602
+/// The code that the MCP specification leaves to servers.
+priv const SERVER_ERROR: i64 = -32000
+priv const HEADER_MISMATCH: i64 = -32020
+priv const UNSUPPORTED_VERSION: i64 = -32022
+
+/// One message from a client.
+priv enum Message {
+    /// Expects an answer that carries the same `id`.
+    Request { id: std.json.Value, call: Call },
+    Notification { call: Call },
+    /// The answer to a request from the server. This server never makes one.
+    Answer,
+}
+
+priv struct Call {
+    method: str,
+    params: Option<std.json.Value>,
+}
+
+/// Why a request failed.
+priv struct Failure {
+    code: i64,
+    message: str,
+    data: Option<std.json.Value> = .None,
+}
+
+priv struct NotAMessage {
+    /// The id to answer with, or `null`.
+    id: std.json.Value,
+}
+
+priv fn parse_message(value: std.json.Value) -> Message fails { NotAMessage } {
+    let id = member(value, "id")
+    let shown_id: std.json.Value = match id {
+        .Some(given) => if given.is_str() || given.is_number() { given.clone() } else { .Null },
+        .None => .Null,
+    }
+    let .Object { keys, .. } = value else { fail NotAMessage { id: .Null } }
+    let method = as_text(member(value, "method"))
+    let allowed: Vec<str> = if method is .Some(_) {
+        ["jsonrpc", "id", "method", "params"]
+    } else {
+        ["jsonrpc", "id", "result", "error"]
+    }
+    for i in 0..keys.len() { if !allowed.contains(keys[i]) { fail NotAMessage { id: shown_id } } }
+    if as_text(member(value, "jsonrpc")) != .Some("2.0") { fail NotAMessage { id: shown_id } }
+    if id is .Some(_) && !is_request_id(shown_id) { fail NotAMessage { id: shown_id } }
+    let .Some(name) = method else {
+        if (member(value, "result") is .Some(_)) != (member(value, "error") is .Some(_)) { return .Answer }
+        fail NotAMessage { id: shown_id }
+    }
+    let params = member(value, "params")
+    if params is .Some(given) && !given.is_object() { fail NotAMessage { id: shown_id } }
+    let call = Call { method: name, params }
+    if id is .None { .Notification { call } } else { .Request { id: shown_id, call } }
+}
+
+/// Requests are numbered with integers or named with text.
+priv fn is_request_id(id: std.json.Value) -> bool {
+    id.is_str() || id.as_i64() is .Some(_) || id.as_u64() is .Some(_)
+}
+
+/// The member `key` of `value`, or `None` when it has none or isn't an object.
+priv fn member(value: std.json.Value, key: str) -> Option<std.json.Value> { (try value.get(key)).ok() }
+
+priv fn as_text(value: Option<std.json.Value>) -> Option<str> {
+    match value { .Some(given) => given.as_str(), .None => .None }
+}
+
+/// The parameter `key` of `call`.
+priv fn parameter(call: Call, key: str) -> Option<std.json.Value> {
+    let .Some(params) = call.params else { return .None }
+    member(params, key)
+}
+
+/// `data` as a JSON value.
+priv fn value_of<T: std.Json>(data: T) -> std.json.Value {
+    // Encoded data is always valid JSON.
+    std.json.Value.parse(std.json.encode(data)) ?? .Null
+}
+
+@derive(std.Json)
+priv struct RpcAnswer {
+    jsonrpc: str = "2.0",
+    id: std.json.Value,
+    @std.Json(omit_empty) result: Option<std.json.Value> = .None,
+    @std.Json(omit_empty) error: Option<RpcError> = .None,
+}
+
+@derive(std.Json)
+priv struct RpcError {
+    code: i64,
+    message: str,
+    @std.Json(omit_empty) data: Option<std.json.Value>,
+}
+
+/// The message that answers request `id` with `outcome`.
+priv fn answer_message(id: std.json.Value, outcome: Result<std.json.Value, Failure>) -> str {
+    std.json.encode(match outcome {
+        .Ok(result) => RpcAnswer { id: id.clone(), result: .Some(result.clone()) },
+        .Err(failure) => RpcAnswer {
+            id: id.clone(),
+            error: .Some(RpcError { code: failure.code, message: failure.message.clone(), data: failure.data.clone() }),
+        },
+    })
+}
+
+priv fn wrong_input(expected: str, given: Option<std.json.Value>) -> str {
+    "Invalid input: expected $expected, received ${type_name(given)}"
+}
+
+/// What JSON calls the type of `value`, for messages about a wrong one.
+priv fn type_name(value: Option<std.json.Value>) -> str {
+    let .Some(given) = value else { return "undefined" }
+    match given {
+        .Null => "null",
+        .Bool { .. } => "boolean",
+        .Number { .. } => "number",
+        .Str { .. } => "string",
+        .List { .. } => "array",
+        .Object { .. } => "object",
+    }
+}

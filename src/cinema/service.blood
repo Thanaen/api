@@ -1,0 +1,143 @@
+/// The programme of Mon Ciné Anglet.
+namespace api
+
+pub shareable service Cinema {
+    /// The movies showing this week.
+    fn list() -> Cached<Vec<api.cinema.Movie>> fails { Unavailable };
+}
+
+pub layer Cinema.Live: Cinema needs { http.Client, Store, Telemetry, std.sys.Clock } {
+    let programmes: Cache<Vec<api.cinema.Movie>> = Cache.new()
+    defer release_programmes(move programmes)
+
+    fn list() -> Cached<Vec<api.cinema.Movie>> fails { Unavailable } {
+        programmes.get_or_load("cinema:list", { => try api.cinema.fetch_programme() })?
+    }
+}
+
+// A layer's cleanup step can't call a generic function.
+priv fn release_programmes(move programmes: Cache<Vec<api.cinema.Movie>>) { programmes.release() }
+
+/// The movie showing this week with this id.
+pub fn Cinema.find(id: str) -> Option<Cached<api.cinema.Movie>> needs { Cinema } fails { Unavailable } {
+    let programme = Cinema.list()?
+    let .Some(i) = programme.content.data.find_index({ movie => movie.id == id }) else { return .None }
+    .Some(Cached {
+        content: Timestamped {
+            data: programme.content.data[i].clone(),
+            last_updated: programme.content.last_updated.clone(),
+        },
+        expires_at: programme.expires_at,
+    })
+}
+
+namespace api.cinema
+
+priv const THEATER_ID: str = "P9022"
+
+priv fn site() -> api.Upstream { api.Upstream { name: "moncine", origin: "https://www.moncine-anglet.com" } }
+
+@derive(std.Json)
+priv struct Theater {
+    id: str,
+    @std.Json(rename: "timeZone") time_zone: str,
+}
+
+/// A movie as the site describes it. Any field but the id can be missing or `null`.
+@derive(std.Json)
+priv struct UpstreamMovie {
+    id: str,
+    title: Option<str>,
+    runtime: Option<u64>,
+    genres: Option<str>,
+    poster: Option<str>,
+    casting: Option<Vec<str>>,
+    direction: Option<Vec<str>>,
+    release: Option<str>,
+    locale: Option<UpstreamLocale>,
+    studio: Option<UpstreamStudio>,
+}
+
+@derive(std.Json)
+priv struct UpstreamLocale {
+    synopsis: Option<str>,
+}
+
+@derive(std.Json)
+priv struct UpstreamStudio {
+    name: Option<str>,
+}
+
+priv fn UpstreamMovie.into_movie(move m: UpstreamMovie) -> Movie {
+    let title = m.title ?? ""
+    let url = "${site().origin}/movies/${m.id}-${slugify(title)}/"
+    Movie {
+        id: m.id,
+        title,
+        genres: m.genres ?? "",
+        production: match m.studio { .Some(studio) => studio.name ?? "", .None => "" },
+        casting: m.casting ?? [],
+        direction: m.direction ?? [],
+        poster: m.poster ?? "",
+        release_date: m.release ?? "",
+        runtime: m.runtime ?? 0,
+        synopsis: match m.locale { .Some(locale) => locale.synopsis ?? "", .None => "" },
+        url,
+    }
+}
+
+/// The address of the schedule for the week that starts on the last Tuesday.
+priv fn schedule_url(now: std.time.Timestamp) -> str {
+    let first = api.calendar.latest(now, .Tue)
+    let last = std.time.add_days(first, 7)
+    let theaters = std.json.encode(Theater { id: THEATER_ID.clone(), time_zone: "Europe/Paris" })
+    let url = "${site().origin}/api/gatsby-source-boxofficeapi/schedule?from=${std.time.format_date(first)}T03:00:00&theaters="
+    std.url.encode_component(mut url, theaters)
+    url.push("&to=${std.time.format_date(last)}T03:00:00")
+    url
+}
+
+priv fn movies_url(ids: Vec<str>) -> str {
+    let url = "${site().origin}/api/gatsby-source-boxofficeapi/movies?basic=false&castingLimit=3"
+    for id in ids {
+        url.push("&")
+        std.url.push_query(mut url, "ids", id)
+    }
+    url
+}
+
+/// The ids of the movies that `schedule` has showings for.
+pub fn parse_schedule(schedule: str) -> Vec<str> fails { api.Unavailable } {
+    try {
+        let days = std.json.Cursor.new(schedule).field(THEATER_ID)?.field("schedule")?
+        let ids: Vec<str> = []
+        while days.next_field()? is .Some(field) { ids.push(field.key_str()?) }
+        ids
+    } catch {
+        std.json.Bad { .. } => fail api.Unavailable { reason: "Upstream schedule is missing the theater" },
+    }
+}
+
+pub fn parse_movies(movies: str) -> Vec<Movie> fails { api.Unavailable } {
+    let upstream: Vec<UpstreamMovie> = std.json.decode(movies) catch {
+        bad => fail api.Unavailable { reason: "Unreadable movies: ${bad.format()}" },
+    }
+    [movie.clone().into_movie() for movie in upstream]
+}
+
+/// The site publishes a new programme on Wednesdays.
+priv fn fetch_programme() -> api.Fresh<Vec<Movie>>
+    needs { http.Client, api.Telemetry, std.sys.Clock } fails { api.Unavailable }
+{
+    let ids = parse_schedule(site().fetch(schedule_url(std.sys.Clock.wall()))?)?
+    let movies: Vec<Movie> = if ids.is_empty() { [] } else { parse_movies(site().fetch(movies_url(ids))?)? }
+    if !ids.is_empty() && movies.is_empty() {
+        fail api.Unavailable { reason: "Upstream returned none of the scheduled movies" }
+    }
+    let now = std.sys.Clock.wall()
+    let complete = !ids.is_empty() && movies.len() >= ids.len()
+    api.Fresh {
+        data: move movies,
+        expires_at: if complete { api.calendar.next_weekly(now, .Wed, 4) } else { api.incomplete_expiry(now) },
+    }
+}

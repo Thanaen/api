@@ -1,0 +1,22 @@
+namespace api.mcp
+
+test "the sites of the API and local pages are trusted, on any port" {
+    for origin in [
+        "https://thanaen.dev", "https://www.thanaen.dev", "https://api.thanaen.dev", "http://localhost:5173",
+        "http://127.0.0.1", "http://[::1]:3000", "https://thanaen.dev:8443",
+    ] { assert Origin.of(.Some(origin.clone())) == .Trusted(origin.clone()) }
+}
+
+test "other sites are not" {
+    assert Origin.of(.Some("https://evil.example")) == .Untrusted { host: "evil.example" }
+    assert Origin.of(.Some("https://thanaen.dev.evil.example")) == .Untrusted { host: "thanaen.dev.evil.example" }
+}
+
+test "what no browser sends is malformed" {
+    for origin in [
+        "https://thanaen.dev/path", "https://thanaen.dev?query=value", "https://thanaen.dev#fragment",
+        "https://user:password@thanaen.dev", "https://THANAEN.dev", "https://thanaen.dev:443", "https://thanaen.dev:",
+        "https://thanaen.dev:070", "https://thanaen.dev:99999", "ftp://thanaen.dev", "http://[::1", "https://", "null", "",
+    ] { assert Origin.of(.Some(origin.clone())) == .Malformed }
+    assert Origin.of(.None) == .Absent
+}

@@ -1,0 +1,817 @@
+/// The OpenAPI document and the page that shows it.
+///
+/// Update the document with every change to a route or to a response.
+namespace api.openapi
+
+pub const PAGE: str = r##"<!doctype html>
+<html>
+  <head>
+    <title>Thanaen API</title>
+    <meta
+        name="description"
+        content="Public API providing structured JSON access to data scraped from partner sites. Responses are cached and include a `lastUpdated` timestamp indicating when the upstream data was last fetched."
+    />
+    <meta
+        name="og:description"
+        content="Public API providing structured JSON access to data scraped from partner sites. Responses are cached and include a `lastUpdated` timestamp indicating when the upstream data was last fetched."
+    />
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🦊</text></svg>" />
+    <style>
+      body {
+        margin: 0;
+      }
+    </style>
+    <style>
+      .light-mode {
+  --scalar-color-1: oklch(43.5% 0.029 321.78);
+  --scalar-color-2: oklch(54.2% 0.034 322.5);
+  --scalar-color-3: oklch(71.1% 0.019 323.02);
+  --scalar-color-accent: oklch(71.2% 0.194 13.428);
+
+  --scalar-background-1: oklch(98.5% 0 0);
+  --scalar-background-2: oklch(96% 0.003 325.6);
+  --scalar-background-3: oklch(92.2% 0.005 325.62);
+
+  --scalar-border-color: oklch(92.2% 0.005 325.62);
+}
+
+.dark-mode {
+  --scalar-color-1: oklch(98.5% 0 0);
+  --scalar-color-2: oklch(71.1% 0.019 323.02);
+  --scalar-color-3: oklch(86.5% 0.012 325.68);
+  --scalar-color-accent: oklch(89.2% 0.058 10.001);
+
+  --scalar-background-1: oklch(21.2% 0.019 322.12);
+  --scalar-background-2: oklch(26.3% 0.024 320.12);
+  --scalar-background-3: oklch(36.4% 0.029 323.89);
+  --scalar-background-accent: oklch(43.5% 0.029 321.78);
+
+  --scalar-border-color: oklch(36.4% 0.029 323.89);
+}
+
+/* Document Sidebar */
+.light-mode .t-doc__sidebar,
+.dark-mode .t-doc__sidebar {
+  --scalar-sidebar-background-1: var(--scalar-background-1);
+  --scalar-sidebar-color-1: var(--scalar-color-1);
+  --scalar-sidebar-color-2: var(--scalar-color-2);
+  --scalar-sidebar-border-color: var(--scalar-border-color);
+
+  --scalar-sidebar-item-hover-background: var(--scalar-background-2);
+  --scalar-sidebar-item-hover-color: currentColor;
+
+  --scalar-sidebar-item-active-background: #f062921f;
+  --scalar-sidebar-color-active: var(--scalar-color-accent);
+
+  --scalar-sidebar-search-background: transparent;
+  --scalar-sidebar-search-color: var(--scalar-color-3);
+  --scalar-sidebar-search-border-color: var(--scalar-border-color);
+}
+
+/* advanced */
+.light-mode {
+  --scalar-button-1: rgb(49 53 56);
+  --scalar-button-1-color: #fff;
+  --scalar-button-1-hover: rgb(28 31 33);
+
+  --scalar-color-green: #069061;
+  --scalar-color-red: #ef0006;
+  --scalar-color-yellow: #edbe20;
+  --scalar-color-blue: #0082d0;
+  --scalar-color-orange: #fb892c;
+  --scalar-color-purple: #5203d1;
+
+  --scalar-scrollbar-color: rgba(0, 0, 0, 0.18);
+  --scalar-scrollbar-color-active: rgba(0, 0, 0, 0.36);
+}
+.dark-mode {
+  --scalar-button-1: #f6f6f6;
+  --scalar-button-1-color: #000;
+  --scalar-button-1-hover: #e7e7e7;
+
+  --scalar-color-green: #a3ffa9;
+  --scalar-color-red: #ffa3a3;
+  --scalar-color-yellow: #fffca3;
+  --scalar-color-blue: #a5d6ff;
+  --scalar-color-orange: #e2ae83;
+  --scalar-color-purple: #d2a8ff;
+
+  --scalar-scrollbar-color: rgba(255, 255, 255, 0.24);
+  --scalar-scrollbar-color-active: rgba(255, 255, 255, 0.48);
+}
+.section-flare {
+  width: 100%;
+  height: 400px;
+  position: absolute;
+}
+.section-flare-item:first-of-type:before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  --stripes: repeating-linear-gradient(100deg, #fff 0%, #fff 0%, transparent 2%, transparent 12%, #fff 17%);
+  --stripesDark: repeating-linear-gradient(100deg, #000 0%, #000 0%, transparent 10%, transparent 12%, #000 17%);
+  --rainbow: repeating-linear-gradient(100deg, #60a5fa 10%, #e879f9 16%, #5eead4 22%, #60a5fa 30%);
+  contain: strict;
+  contain-intrinsic-size: 100vw 40vh;
+  background-image: var(--stripesDark), var(--rainbow);
+  background-size: 300%, 200%;
+  background-position: 50% 50%, 50% 50%;
+  filter: opacity(20%) saturate(200%);
+  -webkit-mask-image: radial-gradient(ellipse at 100% 0%, black 40%, transparent 70%);
+  mask-image: radial-gradient(ellipse at 100% 0%, black 40%, transparent 70%);
+  pointer-events: none;
+}
+.section-flare-item:first-of-type:after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background-image: var(--stripes), var(--rainbow);
+  background-size: 200%, 100%;
+  background-attachment: fixed;
+  mix-blend-mode: difference;
+  background-image: var(--stripesDark), var(--rainbow);
+  pointer-events: none;
+}
+.light-mode .section-flare-item:first-of-type:after,
+.light-mode .section-flare-item:first-of-type:before {
+  background-image: var(--stripes), var(--rainbow);
+  filter: opacity(4%) saturate(200%);
+}
+    </style>
+  </head>
+  <body>
+    <script
+      id="api-reference"
+      data-configuration='{&quot;url&quot;:&quot;openapi/json&quot;,&quot;version&quot;:&quot;latest&quot;,&quot;cdn&quot;:&quot;https://cdn.jsdelivr.net/npm/@scalar/api-reference@latest/dist/browser/standalone.min.js&quot;}'
+    >
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@latest/dist/browser/standalone.min.js" crossorigin></script>
+  </body>
+</html>"##
+
+pub const DOCUMENT: str = r##"{
+  "info": {
+    "title": "Thanaen API",
+    "description": "Public API providing structured JSON access to data scraped from partner sites. Responses are cached and include a `lastUpdated` timestamp indicating when the upstream data was last fetched.",
+    "version": "1.0.0",
+    "contact": {
+      "name": "Thanaen",
+      "url": "https://thanaen.dev"
+    }
+  },
+  "tags": [
+    {
+      "name": "Paniers de l'Adour",
+      "description": "Seasonal baskets from panierdeladour.com — list available baskets or get full details including composition and product origins."
+    },
+    {
+      "name": "Mon Ciné Anglet",
+      "description": "Movies currently showing at Mon Ciné Anglet — list the current programme or get full details including synopsis, casting, and production."
+    }
+  ],
+  "externalDocs": {
+    "description": "Source code",
+    "url": "https://github.com/Thanaen/api"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/paniersdeladour/paniers/": {
+      "get": {
+        "operationId": "listPaniers",
+        "summary": "List all paniers de saison",
+        "description": "Returns all seasonal baskets currently available on panierdeladour.com. Each entry includes the basket name, price, and image. Baskets without a readable price are left out. Responses are cached and include a `lastUpdated` timestamp indicating data freshness.",
+        "tags": [
+          "Paniers de l'Adour"
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/panier.list"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Error response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Error response",
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "description": "Human-readable error message",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "message"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/paniersdeladour/paniers/{id}": {
+      "get": {
+        "operationId": "getPanierById",
+        "summary": "Get panier detail by ID",
+        "description": "Returns full details for a specific seasonal basket, including its description, weight, servings, and a composition table listing each product with its geographic origin. Returns 404 if no listed basket matches the given ID.",
+        "tags": [
+          "Paniers de l'Adour"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Unique product ID of the basket",
+              "example": 42,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/panier.detail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Error response",
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "description": "Human-readable error message",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "message"
+                  ]
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Error response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Error response",
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "description": "Human-readable error message",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "message"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/moncine/movies/": {
+      "get": {
+        "operationId": "listCinemaMovies",
+        "summary": "List movies currently showing at Mon Ciné Anglet",
+        "description": "Returns all movies currently showing at Mon Ciné Anglet cinema. Each entry includes the movie title, genres, poster, release date, and runtime. Responses are cached until the next Wednesday (French movie release day), or five minutes when the programme is empty or incomplete, and include a `lastUpdated` timestamp indicating data freshness.",
+        "tags": [
+          "Mon Ciné Anglet"
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/cinema.movie.list"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Error response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Error response",
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "description": "Human-readable error message",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "message"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/moncine/movies/{id}": {
+      "get": {
+        "operationId": "getCinemaMovieById",
+        "summary": "Get movie detail by ID",
+        "description": "Returns full details for a specific movie currently showing at Mon Ciné Anglet, including synopsis, casting, direction, and production studio. Returns 404 if no movie in the current programme matches the given ID.",
+        "tags": [
+          "Mon Ciné Anglet"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "description": "Unique movie ID",
+              "example": "317669",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Response for status 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/cinema.movie"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Error response",
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "description": "Human-readable error message",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "message"
+                  ]
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Error response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Error response",
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "description": "Human-readable error message",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "message"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "panier.summary": {
+        "description": "Summary of a seasonal basket",
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "Unique product ID on panierdeladour.com",
+            "example": 42,
+            "type": "number"
+          },
+          "name": {
+            "description": "Display name of the basket",
+            "example": "Le Panier Classique",
+            "type": "string"
+          },
+          "price": {
+            "description": "Price in euros",
+            "example": 24.9,
+            "type": "number"
+          },
+          "url": {
+            "description": "Full URL to the product page on panierdeladour.com",
+            "example": "https://www.panierdeladour.com/paniers-de-saison/42-le-panier-classique.html",
+            "type": "string"
+          },
+          "imageUrl": {
+            "description": "URL of the product image",
+            "example": "https://www.panierdeladour.com/img/p/42-100-large_default.jpg",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "price",
+          "url",
+          "imageUrl"
+        ],
+        "$id": "#/components/schemas/panier.summary"
+      },
+      "panier.detail": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "description": "Full details of a seasonal basket, including composition",
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "Unique product ID on panierdeladour.com",
+                "example": 42,
+                "type": "number"
+              },
+              "name": {
+                "description": "Display name of the basket",
+                "example": "Le Panier Classique",
+                "type": "string"
+              },
+              "price": {
+                "description": "Price in euros",
+                "example": 24.9,
+                "type": "number"
+              },
+              "description": {
+                "description": "Short marketing description of the basket",
+                "example": "Un assortiment de légumes de saison",
+                "type": "string"
+              },
+              "weight": {
+                "description": "Approximate weight of the basket",
+                "example": "environ 5 kg",
+                "type": "string"
+              },
+              "servings": {
+                "description": "Suggested serving size",
+                "example": "pour 4 à 5 personnes",
+                "type": "string"
+              },
+              "imageUrl": {
+                "description": "URL of the product image",
+                "example": "https://www.panierdeladour.com/img/p/42-100-large_default.jpg",
+                "type": "string"
+              },
+              "composition": {
+                "description": "List of products included in the basket with their origins",
+                "type": "array",
+                "items": {
+                  "description": "A product included in the basket with its origin",
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "description": "Name of the product",
+                      "example": "Pommes",
+                      "type": "string"
+                    },
+                    "origin": {
+                      "description": "Geographic origin of the product",
+                      "example": "France, Pyrénées-Atlantiques",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "origin"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "price",
+              "description",
+              "weight",
+              "servings",
+              "imageUrl",
+              "composition"
+            ]
+          },
+          "lastUpdated": {
+            "format": "date-time",
+            "description": "ISO 8601 timestamp of when the data was last fetched from the upstream site",
+            "example": "2026-03-28T10:30:00.000Z",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "lastUpdated"
+        ],
+        "$id": "#/components/schemas/panier.detail"
+      },
+      "panier.list": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "description": "Summary of a seasonal basket",
+              "type": "object",
+              "properties": {
+                "id": {
+                  "description": "Unique product ID on panierdeladour.com",
+                  "example": 42,
+                  "type": "number"
+                },
+                "name": {
+                  "description": "Display name of the basket",
+                  "example": "Le Panier Classique",
+                  "type": "string"
+                },
+                "price": {
+                  "description": "Price in euros",
+                  "example": 24.9,
+                  "type": "number"
+                },
+                "url": {
+                  "description": "Full URL to the product page on panierdeladour.com",
+                  "example": "https://www.panierdeladour.com/paniers-de-saison/42-le-panier-classique.html",
+                  "type": "string"
+                },
+                "imageUrl": {
+                  "description": "URL of the product image",
+                  "example": "https://www.panierdeladour.com/img/p/42-100-large_default.jpg",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "price",
+                "url",
+                "imageUrl"
+              ]
+            }
+          },
+          "lastUpdated": {
+            "format": "date-time",
+            "description": "ISO 8601 timestamp of when the data was last fetched from the upstream site",
+            "example": "2026-03-28T10:30:00.000Z",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "lastUpdated"
+        ],
+        "$id": "#/components/schemas/panier.list"
+      },
+      "cinema.movie": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "description": "A movie currently showing at the cinema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "description": "Unique movie ID from the cinema database",
+                "example": "317669",
+                "type": "string"
+              },
+              "title": {
+                "description": "Movie title",
+                "example": "Marsupilami",
+                "type": "string"
+              },
+              "genres": {
+                "description": "Comma-separated list of genres",
+                "example": "Comédie, Aventure, Famille",
+                "type": "string"
+              },
+              "production": {
+                "description": "Production studio or distributor name",
+                "example": "Pathé Films",
+                "type": "string"
+              },
+              "casting": {
+                "description": "List of main actors",
+                "examples": [
+                  "Philippe Lacheau",
+                  "Jamel Debbouze"
+                ],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "direction": {
+                "description": "List of directors",
+                "examples": [
+                  "Philippe Lacheau"
+                ],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "poster": {
+                "description": "URL of the movie poster image",
+                "example": "https://all.web.img.acsta.net/img/b2/cb/b2cb998b62863d43cdd9a5f49c5ea4e6.jpg",
+                "type": "string"
+              },
+              "releaseDate": {
+                "description": "Release date in France (ISO 8601)",
+                "example": "2026-02-04T00:00:00.000Z",
+                "type": "string"
+              },
+              "runtime": {
+                "description": "Runtime in seconds",
+                "example": 5940,
+                "type": "number"
+              },
+              "synopsis": {
+                "description": "Movie synopsis in French",
+                "example": "Pour sauver son emploi, David accepte un plan foireux : ramener un mystérieux colis d'Amérique du Sud...",
+                "type": "string"
+              },
+              "url": {
+                "description": "Direct link to the movie page on Mon Ciné Anglet",
+                "example": "https://www.moncine-anglet.com/movies/317669-marsupilami/",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "genres",
+              "production",
+              "casting",
+              "direction",
+              "poster",
+              "releaseDate",
+              "runtime",
+              "synopsis",
+              "url"
+            ]
+          },
+          "lastUpdated": {
+            "format": "date-time",
+            "description": "ISO 8601 timestamp of when the data was last fetched from the upstream site",
+            "example": "2026-03-28T10:30:00.000Z",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "lastUpdated"
+        ],
+        "$id": "#/components/schemas/cinema.movie"
+      },
+      "cinema.movie.list": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "description": "A movie currently showing at the cinema",
+              "type": "object",
+              "properties": {
+                "id": {
+                  "description": "Unique movie ID from the cinema database",
+                  "example": "317669",
+                  "type": "string"
+                },
+                "title": {
+                  "description": "Movie title",
+                  "example": "Marsupilami",
+                  "type": "string"
+                },
+                "genres": {
+                  "description": "Comma-separated list of genres",
+                  "example": "Comédie, Aventure, Famille",
+                  "type": "string"
+                },
+                "production": {
+                  "description": "Production studio or distributor name",
+                  "example": "Pathé Films",
+                  "type": "string"
+                },
+                "casting": {
+                  "description": "List of main actors",
+                  "examples": [
+                    "Philippe Lacheau",
+                    "Jamel Debbouze"
+                  ],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "direction": {
+                  "description": "List of directors",
+                  "examples": [
+                    "Philippe Lacheau"
+                  ],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "poster": {
+                  "description": "URL of the movie poster image",
+                  "example": "https://all.web.img.acsta.net/img/b2/cb/b2cb998b62863d43cdd9a5f49c5ea4e6.jpg",
+                  "type": "string"
+                },
+                "releaseDate": {
+                  "description": "Release date in France (ISO 8601)",
+                  "example": "2026-02-04T00:00:00.000Z",
+                  "type": "string"
+                },
+                "runtime": {
+                  "description": "Runtime in seconds",
+                  "example": 5940,
+                  "type": "number"
+                },
+                "synopsis": {
+                  "description": "Movie synopsis in French",
+                  "example": "Pour sauver son emploi, David accepte un plan foireux : ramener un mystérieux colis d'Amérique du Sud...",
+                  "type": "string"
+                },
+                "url": {
+                  "description": "Direct link to the movie page on Mon Ciné Anglet",
+                  "example": "https://www.moncine-anglet.com/movies/317669-marsupilami/",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "genres",
+                "production",
+                "casting",
+                "direction",
+                "poster",
+                "releaseDate",
+                "runtime",
+                "synopsis",
+                "url"
+              ]
+            }
+          },
+          "lastUpdated": {
+            "format": "date-time",
+            "description": "ISO 8601 timestamp of when the data was last fetched from the upstream site",
+            "example": "2026-03-28T10:30:00.000Z",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "lastUpdated"
+        ],
+        "$id": "#/components/schemas/cinema.movie.list"
+      }
+    }
+  }
+}"##

@@ -1,0 +1,53 @@
+/// JSON shapes shared by the whole API.
+namespace api
+
+/// Data with the time it was fetched from the upstream site.
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Timestamped<T> {
+    pub data: T,
+    pub last_updated: str,
+}
+
+/// An amount in euros.
+///
+/// Its JSON is a number without a needless `.0`, as in `34` and `24.9`.
+@derive(Copy, Eq)
+pub struct Price {
+    pub euros: f64,
+}
+
+/// Reads a price such as `24,90 €`. Text after the number is ignored.
+pub fn Price.parse(text: str) -> Option<Price> {
+    let number = ""
+    let dotted = false
+    for c in text.chars() {
+        let digit = c >= '0' && c <= '9'
+        let dot = (c == ',' || c == '.') && !dotted
+        if std.text.is_whitespace(c) || c == 0x20ac && number == "" { continue }
+        if !digit && !dot { break }
+        dotted = dotted || dot
+        std.text.push_char(mut number, if dot { std.text.Char('.') } else { c })
+    }
+    match (try std.num.parse_f64(number)) {
+        .Ok(euros) => .Some(Price { euros }),
+        .Err(_) => .None,
+    }
+}
+
+impl std.Json for Price {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let text = ""
+        std.text.push_f64_shortest_compact(mut text, x.euros)
+        std.json.put(mut out, mut at, text)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        Price { euros: std.Json.from_json<f64>(bytes, mut at)? }
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        Price { euros: std.Json.from_json_at<f64>(bytes, mut at, depth)? }
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "a price", found: .Missing }
+    }
+}

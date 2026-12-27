@@ -1,0 +1,100 @@
+namespace api
+
+/// How long the server reuses the address of a host before it resolves it again.
+priv const HOST_TTL_NS: u64 = 300_000_000_000
+
+/// Why the server could not start or go on.
+priv struct Stopped {
+    reason: str,
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { http.DnsLookup, std.tasks.PoolTasks } {
+        try { run()?; 0 } catch {
+            BadSetting { name } => failure("$name is not usable"),
+            Stopped { reason } => failure(reason),
+        }
+    }
+}
+
+priv fn failure(reason: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("api: $reason")
+    1
+}
+
+priv fn run()
+    needs {
+        http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio,
+        std.sys.Env, std.sys.Signals, std.tasks.Tasks
+    }
+    fails { BadSetting, Stopped }
+{
+    let settings = Settings.from_env()?
+    // A thread that starts before this would let the signals end the process at once.
+    let signals = std.sys.Signals.open([.Int, .Term]) catch {
+        std.sys.IoError { kind, .. } => fail Stopped { reason: "could not watch for signals: $kind" },
+    }
+    defer { let _ = try std.sys.Signals.close(move signals) }
+    try {
+        provide { http.HostLookup.Cached(HOST_TTL_NS), http.Client.Reactor(settings.transport()) } {
+            with_telemetry(settings, signals)?
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Stopped { reason: "could not set up the HTTP client: $kind" },
+        _ => ?,
+    }
+}
+
+/// Runs the server with a task beside it that delivers its events.
+priv fn with_telemetry(settings: Settings, signals: std.sys.SignalWatcher)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    fails { Stopped }
+{
+    let .Some(config) = settings.posthog else {
+        provide { Telemetry.None } { with_store(settings, signals)? }
+        return
+    }
+    let events = QueuedEvent.queue()
+    let outcome: Result<(), Stopped> = scope {
+        let delivery = fork { deliver_events(events, config) }
+        let ended: Result<(), Stopped> = provide { Telemetry.Queued(events) } { try with_store(settings, signals) }
+        events.close()
+        delivery.join_ok()
+        ended
+    }
+    events.release()
+    outcome?
+}
+
+/// How long the write in progress may still take when the server stops.
+priv const LAST_WRITE_NS: u64 = 5_000_000_000
+
+/// Runs the server with a task beside it that stores what it fetches.
+priv fn with_store(settings: Settings, signals: std.sys.SignalWatcher)
+    needs {
+        http.Client, Telemetry, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks
+    }
+    fails { Stopped }
+{
+    let .Some(db) = settings.database else {
+        provide { Store.None } { serve(settings.port, signals)? }
+        return
+    }
+    let writes = PendingWrite.queue()
+    let written = std.sync.Shared.new(std.sync.WaitFlag.new())
+    defer std.sync.Shared.release(move written)
+    let outcome: Result<(), Stopped> = scope {
+        let writer = fork {
+            perform_writes(db, writes)
+            written.with({ flag => flag.notify_all() })
+        }
+        let ended: Result<(), Stopped> = provide { Store.Neon(db, writes) } { try serve(settings.port, signals) }
+        writes.close()
+        drop_pending(writes)
+        // The telemetry still has to go out after this, before the platform kills the process.
+        if written.with({ flag => flag.wait_timeout(LAST_WRITE_NS) }) { writer.join_ok() } else { writer.cancel() }
+        ended
+    }
+    writes.close_drain({ move pending => PendingWrite.release(move pending) })
+    outcome?
+}

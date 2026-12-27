@@ -1,0 +1,23 @@
+namespace api
+
+@derive(std.Json)
+priv struct Visit {
+    page: str,
+}
+
+test "queued events reach PostHog in one batch, with the time they were captured" {
+    let events = QueuedEvent.queue()
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.sys.SystemStdio } {
+        http.ClientStubCtrl.on(.Post, .Url { url: "https://posthog.example/batch/" }, 200, "{}")
+        provide { Telemetry.Queued(events) } {
+            Telemetry.record("visit", Visit { page: "home" }, "someone")
+            Telemetry.record_exception("Broken", "no luck", ExceptionContext { tool: "list" })
+        }
+        events.close()
+        deliver_events(events, PostHogConfig { api_key: std.Redacted.new("key"), host: "https://posthog.example" })
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert sent[0].body == http.ClientBody.Json { data: r##"{"api_key":"key","batch":[{"event":"visit","distinct_id":"someone","timestamp":"1970-01-01T00:00:00.000Z","properties":{"$geoip_disable":true,"page":"home"}},{"event":"$exception","distinct_id":"anonymous","timestamp":"1970-01-01T00:00:00.000Z","properties":{"$geoip_disable":true,"$exception_list":[{"type":"Broken","value":"no luck"}],"$exception_level":"error","tool":"list"}}]}"## }
+    }
+    events.release()
+}

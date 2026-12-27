@@ -1,0 +1,153 @@
+/// Usage and error events, sent to PostHog when the server has a key for it.
+///
+/// Capturing never blocks or fails: a request must not depend on its telemetry.
+namespace api
+
+/// The PostHog person for events without a client address.
+pub const ANONYMOUS: str = "anonymous"
+/// The PostHog person for everything an MCP client asks.
+pub const MCP_CLIENT: str = "mcp"
+
+/// Events kept while PostHog is slow. Later ones are dropped.
+priv const QUEUE_LIMIT: u64 = 10_000
+priv const BATCH_LIMIT: u64 = 100
+/// Also how long a closed queue may take to empty, give or take the last batch.
+priv const DELIVERY_TIMEOUT_MS: u64 = 5_000
+
+/// One event. `properties` is a JSON object with at least one member.
+pub struct Event {
+    pub name: str,
+    pub distinct_id: str,
+    pub properties: str,
+}
+
+pub shareable service Telemetry {
+    fn capture(move event: Event);
+}
+
+/// Drops every event.
+pub layer Telemetry.None: Telemetry {
+    fn capture(move _event: Event) {}
+}
+
+/// Queues events for [[deliver_events]].
+pub layer Telemetry.Queued(queue: std.sync.Channel<QueuedEvent>): Telemetry needs { std.sys.Clock } {
+    fn capture(move event: Event) {
+        let queued = QueuedEvent { event: move event, captured_at: std.sys.Clock.wall() }
+        let _ = queue.try_send(move queued)
+    }
+}
+
+pub struct QueuedEvent {
+    priv event: Event,
+    priv captured_at: std.time.Timestamp,
+}
+
+pub fn QueuedEvent.queue() -> std.sync.Channel<QueuedEvent> { std.sync.Channel.new(QUEUE_LIMIT) }
+
+pub fn Telemetry.record<T: std.Json>(name: str, properties: T, distinct_id: str = ANONYMOUS) needs { Telemetry } {
+    Telemetry.capture(Event {
+        name: name.clone(),
+        distinct_id: distinct_id.clone(),
+        properties: std.json.encode(properties),
+    })
+}
+
+@derive(std.Json)
+priv struct ExceptionProperties {
+    @std.Json(rename: "$$exception_list") exceptions: Vec<ExceptionEntry>,
+    @std.Json(rename: "$$exception_level") level: str = "error",
+    @std.Json(flatten) context: ExceptionContext,
+}
+
+@derive(std.Json)
+priv struct ExceptionEntry {
+    @std.Json(rename: "type") kind: str,
+    value: str,
+}
+
+/// Where an exception happened.
+@derive(std.Json)
+pub struct ExceptionContext {
+    @std.Json(omit_empty) pub operation: str = "",
+    @std.Json(omit_empty) pub tool: str = "",
+    @std.Json(omit_empty) pub resource_id: str = "",
+}
+
+pub fn Telemetry.record_exception(
+    kind: str,
+    message: str,
+    move context: ExceptionContext,
+    distinct_id: str = ANONYMOUS,
+) needs { Telemetry } {
+    Telemetry.record("$$exception", ExceptionProperties {
+        exceptions: [ExceptionEntry { kind: kind.clone(), value: message.clone() }],
+        context: move context,
+    }, distinct_id)
+}
+
+/// A PostHog person for a client address that doesn't reveal the address.
+pub fn person_of(address: Option<str>) -> str {
+    let .Some(ip) = address else { return ANONYMOUS }
+    if ip == "" { return ANONYMOUS }
+    let digest = std.crypto.sha256(ip)
+    std.enc.hex_str(digest[0..8])
+}
+
+/// Where events go.
+pub struct PostHogConfig {
+    pub api_key: std.Redacted<str>,
+    pub host: str,
+}
+
+/// Sends queued events until `queue` is closed and empty, or takes too long to empty. A batch that fails is
+/// dropped.
+pub fn deliver_events(queue: std.sync.Channel<QueuedEvent>, config: PostHogConfig) needs { http.Client, std.sys.Stdio, std.sys.Clock } {
+    let closing: Option<std.time.Timer> = .None
+    while (try queue.recv()).ok() is .Some(first) {
+        let batch: Vec<QueuedEvent> = [first]
+        while batch.len() < BATCH_LIMIT {
+            match move queue.try_recv() {
+                .Ok(next) => batch.push(move next),
+                .Err(_) => break,
+            }
+        }
+        let request = http.ClientRequest.post("${config.host}/batch/")
+            .with_json_body(batch_body(config, batch))
+            .with_timeout(http.ClientTimeout { total_ms: DELIVERY_TIMEOUT_MS })
+        match (try http.Client.execute(request)) {
+            .Ok(response) => if !response.is_ok() { report_loss(batch.len(), "HTTP ${response.status}") },
+            .Err(error) => report_loss(batch.len(), error.describe()),
+        }
+        if queue.is_closed() {
+            // A stopping server has no time to wait for every batch.
+            if closing is .Some(timer) && timer.elapsed_ms() >= DELIVERY_TIMEOUT_MS { return }
+            if closing is .None { closing = .Some(std.time.Timer.start()) }
+        }
+    }
+}
+
+priv fn report_loss(events: u64, reason: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("api: PostHog did not get $events events: $reason")
+}
+
+priv fn batch_body(config: PostHogConfig, batch: Vec<QueuedEvent>) -> str {
+    let w = std.json.Writer.new()
+    w.object { mut body =>
+        body.field_str("api_key", config.api_key.expose())
+        body.field_array("batch") { mut events =>
+            for queued in batch {
+                events.object { mut e =>
+                    e.field_str("event", queued.event.name)
+                    e.field_str("distinct_id", queued.event.distinct_id)
+                    e.field_str("timestamp", api.calendar.iso_millis(queued.captured_at))
+                    e.field_raw("properties", without_location(queued.event.properties)) ?? ()
+                }
+            }
+        }
+    }
+    w.finish()
+}
+
+/// `properties`, telling PostHog not to locate the address that sends the events: it is the server's.
+priv fn without_location(properties: str) -> str { "{\"$$geoip_disable\":true,${properties[1..]}" }

@@ -17,10 +17,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/setup-blood
       - run: bun install
       - run: bun run lint
       - run: bun run fmt:check
+      - run: bun run check
       - run: bun run test:unit
+      - run: bun run build
+      - run: bun run test:server
 
   container:
     runs-on: ubuntu-latest
@@ -28,14 +32,12 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun install
-      - name: Check that the Dockerfile and package.json use the same Bun version
-        run: grep --fixed-strings "FROM oven/bun:$(jq -r '.packageManager | ltrimstr("bun@")' package.json) " Dockerfile
       - run: docker build --tag api .
       - run: docker run --detach --name api --publish 8080:80 api
       - name: Test the running container
         run: |
           curl --silent --output /dev/null --retry 10 --retry-all-errors --retry-delay 1 http://localhost:8080/
-          bun test test/app.test.ts
+          bun test test/app.test.ts test/mcp.test.ts
         env:
           API_URL: http://localhost:8080
       - name: Stop on SIGTERM
@@ -68,15 +70,14 @@ jobs:
       NEON_LOCAL_FETCH_ENDPOINT: http://localhost:4444/sql
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
 
       # The job spends most of its time waiting for two image pulls, so both start before
-      # `bun install`. A `services:` container would be pulled before the first step.
+      # Blood is installed. A `services:` container would be pulled before the first step.
       #
-      # @neondatabase/serverless sends its queries over HTTP, which Postgres
-      # doesn't understand. The second image runs Neon's own proxy in front of it.
+      # The API sends its queries over HTTP, which Postgres doesn't understand. The
+      # second image runs Neon's own proxy in front of it.
       # That image's own TLS certificate expires on 2027-03-27, so each run generates one.
-      - name: Install dependencies and start Postgres and the Neon HTTP proxy
+      - name: Install Blood and start Postgres and the Neon HTTP proxy
         env:
           PROXY_IMAGE: ghcr.io/timowilhelm/local-neon-http-proxy@sha256:cd2ae14edf2feafbc3330492de5c80506f77274c3bd013154cdef697bdeb768a
         run: |
@@ -85,7 +86,8 @@ jobs:
           postgres=$!
           docker pull --quiet "$PROXY_IMAGE" &
           proxy=$!
-          bun install
+          bash scripts/install-blood.sh "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           wait "$postgres"
           wait "$proxy"
 
@@ -100,8 +102,8 @@ jobs:
             --json '{"query":"SELECT 1","params":[]}' \
             "$NEON_LOCAL_FETCH_ENDPOINT"
 
-      - run: bun run db:migrate
-      - run: bun run test:db
+      - run: blood run api.migrations.main
+      - run: blood test
       - if: failure()
         run: docker logs postgres; docker logs neon-proxy
 
@@ -110,8 +112,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install
-      - run: bun run db:migrate
+      - uses: ./.github/actions/setup-blood
+      - run: blood run api.migrations.main
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

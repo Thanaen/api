@@ -1,0 +1,55 @@
+/// Requests to the sites the API reads from.
+namespace api
+
+/// Upstream data that could not be fetched or understood.
+@derive(Eq, Show)
+pub struct Unavailable {
+    pub reason: str,
+}
+
+priv const UPSTREAM_TIMEOUT_MS: u64 = 10_000
+
+/// A site, and the name it has in telemetry.
+pub struct Upstream {
+    pub name: str,
+    pub origin: str,
+}
+
+@derive(std.Json)
+priv struct UpstreamFetch {
+    source: str,
+    url: str,
+    @std.Json(omit_empty) status_code: Option<u16>,
+    ok: bool,
+    @std.Json(omit_empty) error: str = "",
+    duration_ms: u64,
+}
+
+/// The body of a successful `GET url`.
+pub fn Upstream.fetch(site: Upstream, url: str) -> str
+    needs { http.Client, Telemetry, std.sys.Clock } fails { Unavailable }
+{
+    let timer = std.time.Timer.start()
+    let request = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: UPSTREAM_TIMEOUT_MS })
+    // Only here: the database and PostHog must not pass their credentials on to another host.
+    let answer: Result<http.ClientResponse, http.ClientError> = provide {
+        http.Client.Redirects(http.RedirectConfig {}), http.Client.DecompressWith(http.DecompressConfig {})
+    } {
+        try http.Client.execute(request)
+    }
+    let fetched = UpstreamFetch { source: site.name.clone(), url: url.clone(), status_code: .None, ok: false, duration_ms: timer.elapsed_ms() }
+    match answer {
+        .Ok(response) => {
+            fetched.status_code = .Some(response.status)
+            fetched.ok = response.is_ok()
+            Telemetry.record("upstream_fetch", fetched)
+            if !response.is_ok() { fail Unavailable { reason: "Upstream responded with ${response.status}" } }
+            std.text.from_utf8_lossy(response.bytes())
+        },
+        .Err(error) => {
+            fetched.error = error.describe()
+            Telemetry.record("upstream_fetch", fetched)
+            fail Unavailable { reason: error.describe() }
+        },
+    }
+}

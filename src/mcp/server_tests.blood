@@ -1,0 +1,123 @@
+namespace api.mcp
+
+priv const META: str = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}"
+
+/// `body` posted by a client of a revision with a handshake.
+priv fn legacy(body: str) -> http.TestReq {
+    http.TestReq.post("/mcp").header("accept", "application/json, text/event-stream").body_json(body)
+}
+
+priv fn tool_call(name: str, arguments: str) -> http.TestReq {
+    legacy("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$arguments}}")
+}
+
+/// Request 1 for `method`, posted by a client of revision 2026-07-28.
+priv fn modern(method: str, params: str = "") -> http.TestReq {
+    http.TestReq.post("/mcp")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", method)
+        .body_json("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":{$params$META}}")
+}
+
+test "a client that starts with a handshake gets the revision it asks for, else the newest" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
+        let server = http.TestServer.new()?
+        for (asked, given) in [("2024-11-05", "2024-11-05"), ("1999-01-01", "2025-11-25")] {
+            let params = "{\"protocolVersion\":\"$asked\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}"
+            let response = server.call(legacy("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":$params}"))
+            assert response.status == 200
+            assert response.header("content-type") == .Some("text/event-stream")
+            assert std.text.contains(response.body_text()?, "\"protocolVersion\":\"$given\"")
+        }
+    }
+}
+
+test "each request of a batch is answered in its own event" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
+        let server = http.TestServer.new()?
+        let ping = "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"ping\"}"
+        let notification = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+        let answer = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"a\",\"result\":{}}\n\n"
+        assert server.call(legacy("[$ping,$notification,$ping]")).body_text()? == "$answer$answer"
+        assert server.call(legacy(notification)).status == 202
+        assert server.call(legacy("[]")).status == 400
+        let pings = [ping.clone() for _ in 0..101]
+        assert server.call(legacy("[${std.text.join(pings, ",")}]")).status == 400
+    }
+}
+
+test "revision 2026-07-28 answers in plain JSON, without a handshake" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
+        let server = http.TestServer.new()?
+        let response = server.call(modern("tools/list"))
+        assert response.status == 200
+        assert response.header("content-type") == .Some("application/json")
+        let text = response.body_text()?
+        for part in ["list_paniers", "get_panier_detail", "list_cinema_movies", "get_cinema_movie_detail", "\"ttlMs\":300000"] {
+            assert std.text.contains(text, part)
+        }
+        assert server.call(modern("ping")).status == 404
+    }
+}
+
+test "headers that disagree with the body are refused" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
+        let server = http.TestServer.new()?
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{$META}}"
+        for (version, method) in [("2025-11-25", "tools/list"), ("2026-07-28", "tools/call")] {
+            let request = http.TestReq.post("/mcp").header("mcp-protocol-version", version).header("mcp-method", method)
+            let refused = server.call(request.body_json(body))
+            assert refused.status == 400
+            assert std.text.contains(refused.body_text()?, "\"code\":-32020")
+        }
+    }
+}
+
+test "a subscription ends at once with a completion" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
+        let server = http.TestServer.new()?
+        let response = server.call(modern("subscriptions/listen", "\"notifications\":{\"toolsListChanged\":true},"))
+        assert response.status == 200
+        let text = response.body_text()?
+        assert std.text.contains(text, "notifications/subscriptions/acknowledged")
+        assert std.text.contains(text, "\"resultType\":\"complete\"")
+    }
+}
+
+test "a tool explains a wrong argument, a missing entry and an upstream failure to the model" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
+        let server = http.TestServer.new()?
+        let wrong = server.call(tool_call("get_panier_detail", "{\"id\":\"1\"}")).body_text()?
+        assert std.text.contains(wrong, "id: Invalid input: expected number, received string")
+        let missing = server.call(tool_call("get_panier_detail", "{\"id\":1.5}")).body_text()?
+        assert std.text.contains(missing, "Panier not found")
+        let failed = server.call(tool_call("list_cinema_movies", "{}")).body_text()?
+        assert std.text.contains(failed, "{\"type\":\"text\",\"text\":\"Failed to fetch upstream data\"}],\"isError\":true")
+    }
+}
+
+test "only trusted websites may call from a browser" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
+        let server = http.TestServer.new()?
+        let trusted = server.call(http.TestReq.options("/mcp/").header("origin", "https://thanaen.dev"))
+        assert trusted.status == 204
+        assert trusted.header("access-control-allow-origin") == .Some("https://thanaen.dev")
+        assert trusted.header("vary") == .Some("Origin")
+        for origin in ["https://evil.example", "https://thanaen.dev/path", "null"] {
+            let refused = server.call(modern("tools/list").header("origin", origin))
+            assert refused.status == 403
+            assert refused.header("access-control-allow-origin") is .None
+        }
+    }
+}
+
+test "there are no sessions to open or to end" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
+        let server = http.TestServer.new()?
+        for request in [http.TestReq.get("/mcp/"), http.TestReq.delete("/mcp/")] {
+            let response = server.call(request)
+            assert response.status == 405
+            assert response.header("allow") == .Some("POST, OPTIONS")
+        }
+    }
+}

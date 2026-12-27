@@ -5,43 +5,29 @@
     "packages/*"
   ],
   "type": "module",
-  "module": "src/index.ts",
   "scripts": {
-    "test": "bun test",
-    "test:unit": "bun test test/app.test.ts test/cache.test.ts test/cache-failures.test.ts test/parsing.test.ts test/cinema-parsing.test.ts test/cinema-endpoints.test.ts test/mcp.test.ts test/telemetry.test.ts",
-    "test:db": "bun test test/cache-repository.test.ts",
-    "test:integration": "bun test test/endpoints.test.ts",
-    "dev": "bun run --watch src/server.ts",
-    "build": "bun build.ts",
+    "dev": "blood run",
+    "build": "blood build -o dist/server",
+    "check": "blood check && blood lint",
+    "test:unit": "blood test",
+    "test:server": "bun test test/app.test.ts test/mcp.test.ts test/services.test.ts",
+    "test:integration": "bun test test/upstream.test.ts",
+    "test:db": "blood test -k 'the database returns'",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "prepare": "lefthook install",
-    "db:generate": "bunx drizzle-kit generate",
-    "db:migrate": "bun src/db/migrate.ts",
-    "db:push": "bunx drizzle-kit push",
-    "db:studio": "bunx drizzle-kit studio"
-  },
-  "dependencies": {
-    "@elysia/openapi": "2.0.0-rc.2",
-    "@modelcontextprotocol/server": "^2.6.0",
-    "@neondatabase/serverless": "^1.2.2",
-    "drizzle-orm": "^0.45.4",
-    "elysia": "2.0.0-rc.11",
-    "node-html-parser": "^7.1.0",
-    "posthog-node": "^5.74.0",
-    "typebox": "^1.4.12",
-    "zod": "^4.6.7"
+    "db:migrate": "blood run api.migrations.main"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
     "@types/bun": "^1.5.0",
-    "drizzle-kit": "^0.31.11",
     "lefthook": "^2.3.3",
     "oxfmt": "^0.83.0",
     "oxlint": "^1.98.0",
-    "oxlint-tsgolint": "^0.25.0"
+    "oxlint-tsgolint": "^0.25.0",
+    "typebox": "^1.4.12"
   },
   "packageManager": "bun@1.5.0"
 }
