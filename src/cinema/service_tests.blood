@@ -71,15 +71,15 @@ test "an incomplete programme is asked for again after five minutes" {
     let one_movie = "[{\"id\":\"1\",\"title\":\"A\"}]"
     let two_scheduled = "{\"P9022\":{\"schedule\":{\"1\":{},\"2\":{}}}}"
     provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, api.Store.None, api.Telemetry.None,
-        api.Cinema.Live
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, api.Store.None,
+        api.Refreshes.None, api.Telemetry.None, api.Cinema.Live
     } {
         upstream_answers("{\"P9022\":{\"schedule\":{}}}", "[]")
         assert api.Cinema.list()?.content.data.is_empty()
 
         std.sys.Clock.Test.advance(std.time.nanos(301_000_000_000))
         upstream_answers(two_scheduled, one_movie)
-        assert api.Cinema.list()?.content.data.len() == 1
+        assert api.Cinema.programme(.Current)?.content.data.len() == 1
         assert api.Cinema.find("1")? is .Some(_)
         assert api.Cinema.find("2")? is .None
 
@@ -91,8 +91,8 @@ test "an incomplete programme is asked for again after five minutes" {
 
 test "a programme without any of its movies is an upstream failure" {
     provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, api.Store.None, api.Telemetry.None,
-        api.Cinema.Live
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, api.Store.None,
+        api.Refreshes.None, api.Telemetry.None, api.Cinema.Live
     } {
         upstream_answers("{\"P9022\":{\"schedule\":{\"1\":{}}}}", "[]")
         assert (try api.Cinema.list()) is .Err(_)

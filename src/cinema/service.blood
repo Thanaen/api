@@ -2,25 +2,45 @@
 namespace api
 
 pub shareable service Cinema {
-    /// The movies showing this week.
-    fn list() -> Cached<Vec<api.cinema.Movie>> fails { Unavailable };
+    fn programme(accept: Accept) -> Cached<Vec<api.cinema.Movie>> fails { Unavailable };
+    /// What `programme` returns, if memory has it.
+    fn recall(accept: Accept) -> Option<Cached<Vec<api.cinema.Movie>>>;
 }
 
-pub layer Cinema.Live: Cinema needs { http.Client, Store, Telemetry, std.sys.Clock, std.tasks.Tasks } {
+pub layer Cinema.Live: Cinema needs { http.Client, Store, Refreshes, Telemetry, std.sys.Clock, std.tasks.Tasks } {
     let programmes: Cache<Vec<api.cinema.Movie>> = Cache.new()
     defer release_programmes(move programmes)
 
-    fn list() -> Cached<Vec<api.cinema.Movie>> fails { Unavailable } {
-        programmes.get_or_load("cinema:list", { => try api.cinema.fetch_programme() })?
+    fn programme(accept: Accept) -> Cached<Vec<api.cinema.Movie>> fails { Unavailable } {
+        let programme = programmes.get_or_load("cinema:list", accept, { => try api.cinema.fetch_programme() })?
+        if programme.has_expired() { Refreshes.request(.Movies) }
+        programme
+    }
+
+    fn recall(accept: Accept) -> Option<Cached<Vec<api.cinema.Movie>>> {
+        let programme = programmes.in_memory("cinema:list", accept) ?? return .None
+        if programme.has_expired() { Refreshes.request(.Movies) }
+        .Some(programme)
     }
 }
 
 // A layer's cleanup step can't call a generic function.
 priv fn release_programmes(move programmes: Cache<Vec<api.cinema.Movie>>) { programmes.release() }
 
+/// The movies showing this week.
+pub fn Cinema.list() -> Cached<Vec<api.cinema.Movie>> needs { Cinema } fails { Unavailable } {
+    Cinema.programme(.Expired)?
+}
+
 /// The movie showing this week with this id.
-pub fn Cinema.find(id: str) -> Option<Cached<api.cinema.Movie>> needs { Cinema } fails { Unavailable } {
+pub fn Cinema.find(id: str) -> Option<Cached<api.cinema.Movie>>
+    needs { Cinema, std.sys.Clock } fails { Unavailable }
+{
     let programme = Cinema.list()?
+    // A movie that an expired programme lacks may be new.
+    if programme.has_expired() && !programme.content.data.any({ movie => movie.id == id }) {
+        programme = Cinema.programme(.Current)?
+    }
     let .Some(i) = programme.content.data.find_index({ movie => movie.id == id }) else { return .None }
     .Some(Cached {
         content: Timestamped {
@@ -28,6 +48,7 @@ pub fn Cinema.find(id: str) -> Option<Cached<api.cinema.Movie>> needs { Cinema }
             last_updated: programme.content.last_updated.clone(),
         },
         expires_at: programme.expires_at,
+        stale_until: programme.stale_until,
     })
 }
 

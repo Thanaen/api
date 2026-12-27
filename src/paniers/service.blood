@@ -2,28 +2,91 @@
 namespace api
 
 pub shareable service Paniers {
-    /// The baskets on sale.
-    fn list() -> Cached<Vec<api.paniers.PanierSummary>> fails { Unavailable };
-    /// The basket on sale with this id.
-    fn find(id: u64) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable };
+    fn listing(accept: Accept) -> Cached<Vec<api.paniers.PanierSummary>> fails { Unavailable };
+    fn detail(id: u64, accept: Accept) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable };
+    /// What `listing` returns, if memory has it.
+    fn recall_listing(accept: Accept) -> Option<Cached<Vec<api.paniers.PanierSummary>>>;
+    /// What `detail` returns, if memory is enough to tell.
+    fn recall_detail(id: u64, accept: Accept) -> Option<Option<Cached<api.paniers.PanierDetail>>>;
 }
 
-pub layer Paniers.Live: Paniers needs { http.Client, Store, Telemetry, std.sys.Clock, std.tasks.Tasks } {
+/// The baskets on sale.
+pub fn Paniers.list() -> Cached<Vec<api.paniers.PanierSummary>> needs { Paniers } fails { Unavailable } {
+    Paniers.listing(.Expired)?
+}
+
+/// The basket on sale with this id.
+pub fn Paniers.find(id: u64) -> Option<Cached<api.paniers.PanierDetail>> needs { Paniers } fails { Unavailable } {
+    Paniers.detail(id, .Expired)?
+}
+
+pub layer Paniers.Live: Paniers needs { http.Client, Store, Refreshes, Telemetry, std.sys.Clock, std.tasks.Tasks } {
     let listings: Cache<Vec<api.paniers.PanierSummary>> = Cache.new()
     defer release_listings(move listings)
     let details: Cache<api.paniers.PanierDetail> = Cache.new()
     defer release_details(move details)
 
-    fn list() -> Cached<Vec<api.paniers.PanierSummary>> fails { Unavailable } {
-        listings.get_or_load("paniers:list", { => try api.paniers.fetch_listing() })?
+    fn listing(accept: Accept) -> Cached<Vec<api.paniers.PanierSummary>> fails { Unavailable } {
+        listing_in(listings, accept)?
     }
 
-    fn find(id: u64) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable } {
-        let listing = listings.get_or_load("paniers:list", { => try api.paniers.fetch_listing() })?
-        let .Some(i) = listing.content.data.find_index({ panier => panier.id == id }) else { return .None }
-        let url = listing.content.data[i].url.clone()
-        .Some(details.get_or_load("paniers:detail:$id", { => try api.paniers.fetch_detail(id, url) })?)
+    fn detail(id: u64, accept: Accept) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable } {
+        let key = "paniers:detail:$id"
+        let listing = listing_in(listings, .Expired)?
+        if !listing.has_expired() {
+            let url = url_of(id, listing) ?? return .None
+            let detail = details.get_or_load(key, accept, { => try api.paniers.fetch_detail(id, url) })?
+            return .Some(vouched(id, move detail, listing))
+        }
+        if url_of(id, listing) is .Some(_) && details.find(key, accept)? is .Some(detail) {
+            return .Some(vouched(id, move detail, listing))
+        }
+        // An expired listing may lack a new basket, or have one that is gone or has another address by now.
+        listing = listing_in(listings, .Current)?
+        let url = url_of(id, listing) ?? return .None
+        .Some(details.load(key, { => try api.paniers.fetch_detail(id, url) })?)
     }
+
+    fn recall_listing(accept: Accept) -> Option<Cached<Vec<api.paniers.PanierSummary>>> {
+        let listing = listings.in_memory("paniers:list", accept) ?? return .None
+        if listing.has_expired() { Refreshes.request(.Paniers) }
+        .Some(listing)
+    }
+
+    fn recall_detail(id: u64, accept: Accept) -> Option<Option<Cached<api.paniers.PanierDetail>>> {
+        let listing = listings.in_memory("paniers:list", .Expired) ?? return .None
+        if listing.has_expired() { Refreshes.request(.Paniers) }
+        // An expired listing may lack a new basket.
+        if url_of(id, listing) is .None { return if listing.has_expired() { .None } else { .Some(.None) } }
+        let detail = details.in_memory("paniers:detail:$id", accept) ?? return .None
+        .Some(.Some(vouched(id, move detail, listing)))
+    }
+}
+
+/// `detail` as clients get it, given that `listing` has it. Asks for a refresh if it has expired.
+priv fn vouched(id: u64, move detail: Cached<api.paniers.PanierDetail>, listing: Cached<Vec<api.paniers.PanierSummary>>)
+    -> Cached<api.paniers.PanierDetail>
+    needs { Refreshes, std.sys.Clock }
+{
+    if detail.has_expired() { Refreshes.request(.Panier(id)) }
+    // The basket may be gone since, so an expired listing doesn't vouch for it any longer than that.
+    if listing.has_expired() && !detail.has_expired() { detail.expires_at = listing.expires_at }
+    move detail
+}
+
+/// The page of the basket `id`, if it is on sale.
+priv fn url_of(id: u64, listing: Cached<Vec<api.paniers.PanierSummary>>) -> Option<str> {
+    let i = listing.content.data.find_index({ panier => panier.id == id }) ?? return .None
+    .Some(listing.content.data[i].url.clone())
+}
+
+priv fn listing_in(listings: Cache<Vec<api.paniers.PanierSummary>>, accept: Accept)
+    -> Cached<Vec<api.paniers.PanierSummary>>
+    needs { http.Client, Store, Refreshes, Telemetry, std.sys.Clock, std.tasks.Tasks } fails { Unavailable }
+{
+    let listing = listings.get_or_load("paniers:list", accept, { => try api.paniers.fetch_listing() })?
+    if listing.has_expired() { Refreshes.request(.Paniers) }
+    listing
 }
 
 // A layer's cleanup step can't call a generic function.

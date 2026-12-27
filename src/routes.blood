@@ -49,7 +49,7 @@ priv fn endpoint_of(req: http.Request) -> Option<Endpoint> {
 
 /// The answer to `req`, recorded in telemetry.
 priv fn respond(meta: http.RequestMeta, req: http.Request) -> http.Response
-    needs { Paniers, Cinema, Telemetry, std.sys.Clock }
+    needs { Paniers, Cinema, Telemetry, std.sys.Clock, std.tasks.Tasks }
 {
     let path = std.text.from_utf8_lossy(req.path())
     let to_mcp = path == "/mcp" || path == "/mcp/"
@@ -153,11 +153,17 @@ priv fn found<T: std.Json>(outcome: Result<Option<Cached<T>>, Unavailable>, miss
     }
 }
 
+/// How long shared caches keep expired data. A refresh takes about a second.
+priv const EXPIRED_SECONDS: i64 = 5
+
 /// A response that shared caches, such as the CDN, may keep as long as its data.
 priv fn cacheable<T: std.Json>(cached: Cached<T>) -> http.Response needs { std.sys.Clock } {
+    if cached.has_expired() {
+        return json(200, cached.content).with_header("cache-control", "public, max-age=0, s-maxage=$EXPIRED_SECONDS")
+    }
     let left = std.num.max(cached.expires_at.ns - std.sys.Clock.wall().ns, 0) / 1_000_000_000
     json(200, cached.content)
-        .with_header("cache-control", "public, max-age=300, s-maxage=$left, stale-while-revalidate=3600")
+        .with_header("cache-control", "public, max-age=300, s-maxage=$left, stale-while-revalidate=$STALE_SECONDS")
 }
 
 priv fn unavailable() -> http.Response { refusal(502, "Failed to fetch upstream data") }

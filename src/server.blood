@@ -10,17 +10,25 @@ priv const IDLE_MS: u64 = 60_000
 /// A browser and the proxies of Vercel can together send more than the 32 headers and 8 KiB of the defaults.
 priv const MAX_HEADERS: u64 = 128
 priv const MAX_HEAD: u64 = 32_768
+/// Only MCP takes a body. A batch of 100 calls without `_meta` is about 22 KB.
+priv const MAX_BODY: u64 = 65_536
 
 /// Answers at once what needs no waiting, and leaves the rest to the workers.
-pub layer Exchange.Api: http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+pub layer Exchange.Api: http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock, std.tasks.Tasks } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         .Reply(respond(meta, req))
     }
 }
 
-priv layer WorkerHandler.Api: http.WorkerHandler needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+/// Counts in `available` the workers that don't wait for a site or for the database.
+pub layer WorkerHandler.Api(available: std.sync.Shared<std.sync.Atomic<u64>>): http.WorkerHandler
+    needs { Paniers, Cinema, Telemetry, std.sys.Clock, std.tasks.Tasks }
+{
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if respond_from_memory(meta, req) is .Some(response) { return .Reply(move response) }
+        let _ = available.with({ count => count.fetch_sub(1, .Relaxed) })
+        defer { let _ = available.with({ count => count.fetch_add(1, .Relaxed) }) }
         .Reply(respond(meta, req))
     }
 }
@@ -33,27 +41,40 @@ pub fn serve(port: u16, signals: std.sys.SignalWatcher)
     }
     fails { Stopped }
 {
+    let worker_count = std.num.min(WORKERS, http.WorkerPool.max_workers())
     let pool = http.WorkerPool.new(http.WorkerConfig {
-        workers: std.num.min(WORKERS, http.WorkerPool.max_workers()),
+        workers: worker_count,
         offload: http.OffloadOptions { max_in_flight: MAX_IN_FLIGHT },
     }) catch {
         _ => fail Stopped { reason: "could not start the workers" },
     }
     defer pool.release()
+    let available = std.sync.Shared.new(std.sync.Atomic.new(worker_count))
+    defer std.sync.Shared.release(move available)
     let (server, handle) = http.BoundServer.bind(http.ServerConfig {
         addr: http.ANY_ADDR,
         port,
-        config: http.Config { idle_ms: IDLE_MS, max_headers: MAX_HEADERS, max_head: MAX_HEAD },
+        config: http.Config { idle_ms: IDLE_MS, max_headers: MAX_HEADERS, max_head: MAX_HEAD, max_body: MAX_BODY },
     }) catch {
         std.sys.IoError { kind, .. } => fail Stopped { reason: "could not listen on port $port: $kind" },
     }
     defer handle.release()
     std.sys.Stdio.eprintln("Listening on port ${server.port()}")
 
-    provide { Paniers.Live, Cinema.Live, http.SseHub.None, WorkerHandler.Api } {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide { Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, http.SseHub.None, WorkerHandler.Api(available) } {
         scope {
             let workers = fork { pool.run() }
-            let ended: Result<(), Stopped> = try answer_requests(move server, signals, pool)
+            let refreshing_movies = fork { refresh_expired(movies) }
+            let refreshing_paniers = fork { refresh_expired(paniers) }
+            let ended: Result<(), Stopped> = try answer_requests(move server, signals, pool, available)
+            movies.close()
+            paniers.close()
+            refreshing_movies.cancel()
+            refreshing_paniers.cancel()
             pool.close()
             workers.join_ok()
             ended?
@@ -61,13 +82,22 @@ pub fn serve(port: u16, signals: std.sys.SignalWatcher)
     }
 }
 
-priv fn answer_requests(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool)
+priv fn answer_requests(
+    move server: http.BoundServer,
+    signals: std.sys.SignalWatcher,
+    pool: http.WorkerPool,
+    available: std.sync.Shared<std.sync.Atomic<u64>>,
+)
     needs {
-        Paniers, Cinema, Telemetry, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals
+        Paniers, Cinema, Telemetry, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals,
+        std.tasks.Tasks
     }
     fails { Stopped }
 {
-    provide { http.WorkerLane.FromPool(pool), Exchange.Api, http.Ticker.None, http.PipeLane.None } {
+    provide {
+        http.WorkerLane.FromPool(pool), WorkerLane.MemoryFirst(available), Exchange.Api, http.Ticker.None,
+        http.PipeLane.None
+    } {
         server.run_on_signals(signals) catch {
             std.sys.IoError { kind, .. } => fail Stopped { reason: "the server stopped: $kind" },
             _ => fail Stopped { reason: "two routes conflict" },

@@ -2,9 +2,14 @@ namespace api
 
 priv const LISTING_PATH: str = "/5-les-paniers-de-saison"
 
+pub layer Refreshes.None: Refreshes {
+    fn request(_source: Source) {}
+}
+
 /// The whole API, given an HTTP client.
 pub bundle Offline = {
-    std.sys.Clock.Test, std.tasks.PoolTasks, Store.None, Telemetry.None, Paniers.Live, Cinema.Live, Exchange.Api
+    std.sys.Clock.Test, std.tasks.PoolTasks, Store.None, Refreshes.None, Telemetry.None, Paniers.Live, Cinema.Live,
+    Exchange.Api
 }
 
 /// The upstream sites as the fixtures have them.
@@ -99,7 +104,9 @@ test "a failing database doesn't keep upstream data from callers" {
         let db = api.neon.Database.from_url("postgres://user:secret@db.example.com/main", .None)?
         let writes = PendingWrite.queue()
         defer writes.release()
-        provide { Store.Neon(db, writes), Paniers.Live, Cinema.Live, Exchange.Api } {
+        provide {
+            std.tasks.PoolTasks, Store.Neon(db, writes), Refreshes.None, Paniers.Live, Cinema.Live, Exchange.Api
+        } {
             let server = http.TestServer.new()?
             assert server.get("/moncine/movies").status == 200
             assert server.get("/paniersdeladour/paniers").status == 200
@@ -111,17 +118,17 @@ test "a failing database doesn't keep upstream data from callers" {
 }
 
 test "every request is recorded with the status sent" {
-    let events = QueuedEvent.queue()
-    defer events.release()
+    let queue = EventQueue.new()
+    defer queue.release()
     provide {
         http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None,
-        Telemetry.Queued(events), Paniers.Live, Cinema.Live, Exchange.Api
+        Telemetry.Queued(queue), Refreshes.None, Paniers.Live, Cinema.Live, Exchange.Api
     } {
         let server = http.TestServer.new()?
         let cases: Vec<(str, u16)> = [("/", 302), ("/mcp/", 405), ("/nope", 404)]
         for (path, status) in cases {
             assert server.get(path).status == status
-            let recorded = events.try_recv()?.event
+            let recorded = queue.events.try_recv()?.event
             assert recorded.name == "api_request"
             assert recorded.distinct_id == ANONYMOUS
             assert std.text.contains(recorded.properties, "\"path\":\"$path\",\"method\":\"GET\",\"status_code\":$status,")

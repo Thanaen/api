@@ -1,19 +1,19 @@
 namespace api
 
 test "a fetch that is given up is not recorded as a failure of the site" {
-    let events = QueuedEvent.queue()
-    defer events.release()
+    let queue = EventQueue.new()
+    defer queue.release()
     provide {
         http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
-        Telemetry.Queued(events)
+        Telemetry.Queued(queue)
     } {
         let site = Upstream { name: "site", origin: "https://site.example" }
         assert (try site.fetch("https://site.example/")) is .Err(_)
-        assert events.try_recv()?.event.name == "upstream_fetch"
+        assert queue.events.try_recv()?.event.name == "upstream_fetch"
         scope {
             std.tasks.scope_token().cancel()
             assert (try site.fetch("https://site.example/")) is .Err(_)
         }
     }
-    assert events.len() == 0
+    assert queue.events.len() == 0
 }
