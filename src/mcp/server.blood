@@ -61,24 +61,26 @@ priv fn post(req: http.Request) -> http.Response needs { Backend } {
     if !is_json(req.header("content-type") ?? "") {
         return refuse(415, SERVER_ERROR, "Unsupported Media Type: Content-Type must be application/json")
     }
-    let body = std.json.Value.parse_bytes(req.body_bytes()) catch {
+    let document = std.json.Doc.parse_bytes(req.body_bytes()) catch {
         std.json.Bad { .. } => return refuse(400, PARSE_ERROR, "Parse error: Invalid JSON"),
     }
+    let body = document.root()
     let headers = headers_of(req)
-    if body is .List { items } {
-        if items.len() > BATCH_LIMIT {
+    if body.is_array() {
+        if body.len() > BATCH_LIMIT {
             return refuse(400, INVALID_REQUEST, "Bad Request: JSON-RPC batch exceeds the maximum of $BATCH_LIMIT messages")
         }
-        if items.len() == 0 { return refuse(400, INVALID_REQUEST, "Bad Request: empty JSON-RPC batch") }
+        if body.len() == 0 { return refuse(400, INVALID_REQUEST, "Bad Request: empty JSON-RPC batch") }
         let messages: Vec<Message> = []
-        for i in 0..items.len() {
-            messages.push(parse_message(items[i]) catch {
+        let items = body.elems()
+        while items.next(body) is .Some(item) {
+            messages.push(parse_message(outline(item)) catch {
                 NotAMessage { .. } => return refuse(400, INVALID_REQUEST, "Bad Request: JSON-RPC batch contains an invalid message"),
             })
         }
         return answer_batch(req, headers, messages)
     }
-    let message = parse_message(body) catch {
+    let message = parse_message(outline(body)) catch {
         NotAMessage { id } => return failed(400, id, Failure {
             code: INVALID_REQUEST,
             message: "Bad Request: the request body is not a valid JSON-RPC message",
