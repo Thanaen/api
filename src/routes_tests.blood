@@ -110,7 +110,7 @@ test "a failing database doesn't keep upstream data from callers" {
 }
 
 test "every request is recorded with the status sent" {
-    let events = QueuedEvent.queue()
+    let events = EventQueue.new()
     defer events.release()
     provide {
         http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.Queued(events),
@@ -120,7 +120,7 @@ test "every request is recorded with the status sent" {
         let cases: Vec<(str, u16)> = [("/", 302), ("/mcp/", 405), ("/nope", 404)]
         for (path, status) in cases {
             assert server.get(path).status == status
-            let recorded = events.try_recv()?.event
+            let recorded = events.events.try_recv()?.event
             assert recorded.name == "api_request"
             assert recorded.distinct_id == ANONYMOUS
             assert std.text.contains(recorded.properties, "\"path\":\"$path\",\"method\":\"GET\",\"status_code\":$status,")

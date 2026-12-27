@@ -8,11 +8,19 @@ pub const ANONYMOUS: str = "anonymous"
 /// The PostHog person for everything an MCP client asks.
 pub const MCP_CLIENT: str = "mcp"
 
-/// Events kept while PostHog is slow. Later ones are dropped.
+/// Events kept while PostHog is slow or failing. Later ones are dropped.
 priv const QUEUE_LIMIT: u64 = 10_000
-priv const BATCH_LIMIT: u64 = 100
-/// Also how long a closed queue may take to empty, give or take the last batch.
+priv const BATCH_LIMIT: u64 = 2_500
+/// A batch takes no more events once their properties are this long. PostHog refuses requests of 20 MB, and
+/// events with long user agents would reach that before [[BATCH_LIMIT]].
+priv const BATCH_BYTES: u64 = 2_000_000
+/// How long an attempt may take. Also how long a closed queue may take to empty, after the attempt or the pause
+/// in progress.
 priv const DELIVERY_TIMEOUT_MS: u64 = 5_000
+/// How long a batch is sent again before it is dropped, so that one that always fails doesn't block the others.
+priv const RETRY_LIMIT_MS: u64 = 300_000
+priv const FIRST_PAUSE_MS: u64 = 250
+priv const LONGEST_PAUSE_MS: u64 = 2_000
 
 /// One event. `properties` is a JSON object with at least one member.
 pub struct Event {
@@ -31,19 +39,38 @@ pub layer Telemetry.None: Telemetry {
 }
 
 /// Queues events for [[deliver_events]].
-pub layer Telemetry.Queued(queue: std.sync.Channel<QueuedEvent>): Telemetry needs { std.sys.Clock } {
+pub layer Telemetry.Queued(queue: EventQueue): Telemetry needs { std.sys.Clock } {
     fn capture(move event: Event) {
         let queued = QueuedEvent { event: move event, captured_at: std.sys.Clock.wall() }
-        let _ = queue.try_send(move queued)
+        if queue.events.try_send(move queued) is .Err(_) {
+            queue.dropped.with({ count => { let _ = count.fetch_add(1, .Relaxed) } })
+        }
     }
 }
 
-pub struct QueuedEvent {
-    priv event: Event,
-    priv captured_at: std.time.Timestamp,
+priv struct QueuedEvent {
+    event: Event,
+    captured_at: std.time.Timestamp,
 }
 
-pub fn QueuedEvent.queue() -> std.sync.Channel<QueuedEvent> { std.sync.Channel.new(QUEUE_LIMIT) }
+pub struct EventQueue {
+    priv events: std.sync.Channel<QueuedEvent>,
+    /// Events that found the queue full and are not reported yet.
+    priv dropped: Shared<std.sync.Atomic<u64>>,
+}
+
+pub fn EventQueue.new() -> EventQueue {
+    EventQueue { events: std.sync.Channel.new(QUEUE_LIMIT), dropped: Shared.new_atomic(0) }
+}
+
+/// Lets [[deliver_events]] end once it has sent what is queued.
+pub fn EventQueue.close(queue: EventQueue) { queue.events.close() }
+
+pub fn EventQueue.release(move queue: EventQueue) {
+    let EventQueue { events, dropped } = move queue
+    events.release()
+    Shared.release_atomic(move dropped)
+}
 
 pub fn Telemetry.record<T: std.Json>(name: str, properties: T, distinct_id: str = ANONYMOUS) needs { Telemetry } {
     Telemetry.capture(Event {
@@ -100,44 +127,111 @@ pub struct PostHogConfig {
     pub host: str,
 }
 
+/// How an attempt to send a batch ended.
+priv enum Attempt {
+    Delivered,
+    /// Sending the batch again would change nothing.
+    Refused { reason: str },
+    /// The same batch may go through later. PostHog may even have it already.
+    Failed { reason: str },
+}
+
 /// Sends queued events until `queue` is closed and empty, or takes too long to empty. A batch that fails is
-/// dropped.
-pub fn deliver_events(queue: std.sync.Channel<QueuedEvent>, config: PostHogConfig) needs { http.Client, std.sys.Stdio, std.sys.Clock } {
+/// sent again for a while, and newer events wait.
+pub fn deliver_events(queue: EventQueue, config: PostHogConfig)
+    needs { http.Client, std.sys.Stdio, std.sys.Clock, std.sys.Random }
+{
+    defer queue.report_dropped()
     let closing: Option<std.time.Timer> = .None
-    while (try queue.recv()).ok() is .Some(first) {
+    while (try queue.events.recv()).ok() is .Some(first) {
+        let size = first.event.properties.len()
         let batch: Vec<QueuedEvent> = [first]
-        while batch.len() < BATCH_LIMIT {
-            match move queue.try_recv() {
-                .Ok(next) => batch.push(move next),
+        while batch.len() < BATCH_LIMIT && size < BATCH_BYTES {
+            match move queue.events.try_recv() {
+                .Ok(next) => {
+                    size += next.event.properties.len()
+                    batch.push(move next)
+                },
                 .Err(_) => break,
             }
         }
-        let request = http.ClientRequest.post("${config.host}/batch/")
-            .with_json_body(batch_body(config, batch))
-            .with_timeout(http.ClientTimeout { total_ms: DELIVERY_TIMEOUT_MS })
-        match (try http.Client.execute(request)) {
-            .Ok(response) => if !response.is_ok() { report_loss(batch.len(), "HTTP ${response.status}") },
-            .Err(error) => report_loss(batch.len(), error.describe()),
+        // Every attempt sends the same bytes, so the same ids.
+        let request = http.ClientRequest.post("${config.host}/batch/").with_json_body(batch_body(config, batch))
+        let trying = std.time.Timer.start()
+        let pause_ms = FIRST_PAUSE_MS
+        let last_failure = "the server stopped"
+        while true {
+            let left_ms = time_left_ms(queue, mut closing)
+            if left_ms == 0 {
+                // A stopping server has no time to wait for every batch.
+                report_loss(batch.len() + queue.events.len(), last_failure)
+                return
+            }
+            request.timeout.total_ms = left_ms
+            match attempt(request) {
+                .Delivered => break,
+                .Refused { reason } => {
+                    report_loss(batch.len(), reason)
+                    break
+                },
+                .Failed { reason } => {
+                    if trying.elapsed_ms() >= RETRY_LIMIT_MS {
+                        report_loss(batch.len(), reason)
+                        break
+                    }
+                    last_failure = reason
+                },
+            }
+            std.sys.Clock.sleep(std.time.millis(std.num.min(pause_ms, time_left_ms(queue, mut closing)).to_i64()))
+            pause_ms = std.num.min(pause_ms * 2, LONGEST_PAUSE_MS)
         }
-        if queue.is_closed() {
-            // A stopping server has no time to wait for every batch.
-            if closing is .Some(timer) && timer.elapsed_ms() >= DELIVERY_TIMEOUT_MS { return }
-            if closing is .None { closing = .Some(std.time.Timer.start()) }
-        }
+        queue.report_dropped()
     }
+}
+
+/// How long delivery may still wait. `closing` starts when this first finds `queue` closed.
+priv fn time_left_ms(queue: EventQueue, mut closing: Option<std.time.Timer>) -> u64 needs { std.sys.Clock } {
+    if !queue.events.is_closed() { return DELIVERY_TIMEOUT_MS }
+    let timer = closing ?? std.time.Timer.start()
+    closing = .Some(timer)
+    DELIVERY_TIMEOUT_MS - std.num.min(timer.elapsed_ms(), DELIVERY_TIMEOUT_MS)
+}
+
+priv fn attempt(request: http.ClientRequest) -> Attempt needs { http.Client } {
+    match (try http.Client.execute(request)) {
+        .Ok(response) => {
+            if response.is_ok() { return .Delivered }
+            let reason = "HTTP ${response.status}"
+            if http.is_retryable_status(response.status) { .Failed { reason } } else { .Refused { reason } }
+        },
+        .Err(error) => .Failed { reason: error.describe() },
+    }
+}
+
+/// Reports the events that found the queue full since the last call.
+priv fn EventQueue.report_dropped(queue: EventQueue) needs { std.sys.Stdio } {
+    let dropped = queue.dropped.with({ count => count.swap(0, .Relaxed) })
+    if dropped > 0 { report_loss(dropped, "too many were waiting") }
 }
 
 priv fn report_loss(events: u64, reason: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("api: PostHog did not get $events events: $reason")
 }
 
-priv fn batch_body(config: PostHogConfig, batch: Vec<QueuedEvent>) -> str {
+priv fn batch_body(config: PostHogConfig, batch: Vec<QueuedEvent>) -> str needs { std.sys.Clock, std.sys.Random } {
+    // PostHog keeps one of the events that share an id, a name, a person and a day, so a batch that arrives
+    // twice counts once. Counting up from one random id costs one system call for the whole batch.
+    let id: Option<std.Uuid> = (try std.Uuid.v7()).ok()
     let w = std.json.Writer.new()
     w.object { mut body =>
         body.field_str("api_key", config.api_key.expose())
         body.field_array("batch") { mut events =>
             for queued in batch {
                 events.object { mut e =>
+                    if id is .Some(current) {
+                        e.field_str("uuid", current.text())
+                        id = .Some(current.after())
+                    }
                     e.field_str("event", queued.event.name)
                     e.field_str("distinct_id", queued.event.distinct_id)
                     e.field_str("timestamp", api.calendar.iso_millis(queued.captured_at))
