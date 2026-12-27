@@ -7,7 +7,7 @@ pub shareable service Cinema {
     fn recall(accept: Accept) -> Option<Cached<Vec<api.cinema.Movie>>>;
 }
 
-pub layer Cinema.Live: Cinema needs { http.Client, Store, Refreshes, Telemetry, std.sys.Clock } {
+pub layer Cinema.Live: Cinema needs { http.Client, Store, Refreshes, Telemetry, std.sys.Clock, std.tasks.Tasks } {
     let programmes: Cache<Vec<api.cinema.Movie>> = Cache.new()
     defer release_programmes(move programmes)
 

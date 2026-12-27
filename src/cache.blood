@@ -55,11 +55,18 @@ priv struct Failure {
     expires_at: std.time.Timestamp,
 }
 
+/// What a lookup found, and whether the store has it already.
+priv struct Found<T> {
+    cached: Cached<T>,
+    stored: bool,
+}
+
 /// Entries of one type, shared by every worker. Keys must come from a bounded set, not from clients.
 pub struct Cache<T> {
     priv entries: Shared<Mutex<Map<str, Cached<T>>>>,
     priv failures: Shared<Mutex<Map<str, Failure>>>,
     priv lookups: std.sync.SingleFlight<str, Option<Cached<T>>, Unavailable>,
+    /// The runs of `load`, with the queries that compete with them.
     priv loads: std.sync.SingleFlight<str, Cached<T>, Unavailable>,
 }
 
@@ -80,15 +87,21 @@ pub fn Cache.release<T: std.Portable>(move c: Cache<T>) {
     loads.release()
 }
 
-/// The entry of `key` that `accept` takes, from memory, else from the store, else from `load`.
+/// The entry of `key` that `accept` takes, from memory, else from the store or from `load`: a store that is slow
+/// to answer competes with `load`. Callers that miss at once share one lookup.
 pub fn Cache.get_or_load<T: std.Json + std.Clone + std.Storable + std.Portable + std.Shareable>(
     c: Cache<T>,
     key: str,
     accept: Accept,
     load: () -> Result<Fresh<T>, Unavailable>,
-) -> Cached<T> needs { Store, std.sys.Clock } fails { Unavailable } {
-    if c.find(key, accept)? is .Some(cached) { return cached }
-    c.load(key, load)?
+) -> Cached<T> needs { Store, std.sys.Clock, std.tasks.Tasks } fails { Unavailable } {
+    if c.in_memory(key, accept) is .Some(cached) { return cached }
+    let found = c.loads.run_cloned(key.clone(), { => try c.find_or_load_alone(key, accept, load) }) catch {
+        std.tasks.Cancelled => fail Unavailable { reason: "the server is stopping" },
+    }
+    let cached = found?
+    // It may be the lookup of a caller that takes more.
+    if accept.takes(cached) { cached } else { c.load(key, load)? }
 }
 
 /// The entry of `key` that `accept` takes, from memory, else from the store. Callers that ask at once share one
@@ -108,6 +121,16 @@ pub fn Cache.find<T: std.Json + std.Clone + std.Storable + std.Portable + std.Sh
 
 /// A new entry for `key`. Callers that ask at once share one `load`. A failed one is tried again after a second.
 pub fn Cache.load<T: std.Json + std.Clone + std.Storable + std.Portable + std.Shareable>(
+    c: Cache<T>,
+    key: str,
+    load: () -> Result<Fresh<T>, Unavailable>,
+) -> Cached<T> needs { Store, std.sys.Clock } fails { Unavailable } {
+    let cached = c.join_load(key, load)?
+    // It may be the lookup of a caller that takes expired entries.
+    if cached.has_expired() { c.join_load(key, load)? } else { cached }
+}
+
+priv fn Cache.join_load<T: std.Json + std.Clone + std.Storable + std.Portable + std.Shareable>(
     c: Cache<T>,
     key: str,
     load: () -> Result<Fresh<T>, Unavailable>,
@@ -155,27 +178,91 @@ priv fn Cache.load_alone<T: std.Json + std.Clone + std.Storable + std.Portable>(
     // Another load may have ended between the miss and this one.
     if c.in_memory(key, .Current) is .Some(cached) { return cached }
     c.check_failure(key)?
-    let fresh = load() catch {
-        cause => {
-            let failure = Failure {
-                cause: cause.clone(),
-                expires_at: std.time.Timestamp { ns: std.sys.Clock.wall().ns + FAILURE_LIFETIME_NS },
-            }
-            c.failures.with_mutex { mut failures =>
-                let _ = failures.put(key.clone(), failure)
-            }
-            fail cause
-        },
+    let cached = fresh_entry(load() catch { cause => fail c.failed(key, cause) })
+    c.keep_new(key, cached)
+    cached
+}
+
+priv fn Cache.find_or_load_alone<T: std.Json + std.Clone + std.Storable + std.Portable + std.Shareable>(
+    c: Cache<T>,
+    key: str,
+    accept: Accept,
+    load: () -> Result<Fresh<T>, Unavailable>,
+) -> Cached<T> needs { Store, std.sys.Clock, std.tasks.Tasks } fails { Unavailable } {
+    // Another lookup may have ended between the miss and this one.
+    if c.in_memory(key, accept) is .Some(cached) { return cached }
+    c.check_failure(key)?
+    let Found { cached, stored } = first_found<T>(key, accept, load) catch { cause => fail c.failed(key, cause) }
+    if stored { c.keep(key, cached) } else { c.keep_new(key, cached) }
+    cached
+}
+
+/// Remembers why loading `key` failed, for those who ask soon.
+priv fn Cache.failed<T>(c: Cache<T>, key: str, cause: Unavailable) -> Unavailable needs { std.sys.Clock } {
+    let failure = Failure {
+        cause: cause.clone(),
+        expires_at: std.time.Timestamp { ns: std.sys.Clock.wall().ns + FAILURE_LIFETIME_NS },
     }
+    c.failures.with_mutex { mut failures =>
+        let _ = failures.put(key.clone(), failure)
+    }
+    cause.clone()
+}
+
+priv fn Cache.keep_new<T: std.Json + std.Clone + std.Storable + std.Portable>(c: Cache<T>, key: str, cached: Cached<T>)
+    needs { Store }
+{
+    c.keep(key, cached)
+    Store.write(key, std.json.encode(cached.content.data), cached.expires_at)
+}
+
+/// The first of the entry in the store, if `accept` takes it, and what `load` returns, which starts when the store
+/// has nothing or is slow. The other one is given up.
+priv fn first_found<T: std.Json + std.Clone + std.Storable + std.Portable + std.Shareable>(
+    key: str,
+    accept: Accept,
+    load: () -> Result<Fresh<T>, Unavailable>,
+) -> Result<Found<T>, Unavailable> needs { Store, std.sys.Clock, std.tasks.Tasks } {
+    let missing = std.sync.WaitFlag.new()
+    scope {
+        let race = std.tasks.scope_token()
+        // In a scope of its own, because a task can't use the token of the scope it belongs to.
+        scope {
+            // The read stays on this thread: on a busy CPU, a new task can start later than the store answers.
+            let loading = fork {
+                let _ = missing.wait_cancel(.Some(SLOW_READ_MS * 1_000_000))
+                let loaded: Result<Fresh<T>, Unavailable> =
+                    if race.is_cancelled() { .Err(Unavailable { reason: "not asked" }) } else { load() }
+                if loaded is .Ok(_) { race.cancel() }
+                loaded
+            }
+            let stored: Option<Cached<T>> =
+                if stored_entry<T>(key) is .Some(cached) && accept.takes(cached) { .Some(cached) } else { .None }
+            match stored {
+                .Some(cached) => {
+                    race.cancel()
+                    loading.cancel()
+                    .Ok(Found { cached, stored: true })
+                },
+                .None => {
+                    missing.notify_all()
+                    match move loading.join_ok() {
+                        .Ok(fresh) => .Ok(Found { cached: fresh_entry(move fresh), stored: false }),
+                        .Err(cause) => .Err(cause),
+                    }
+                },
+            }
+        }
+    }
+}
+
+priv fn fresh_entry<T>(move fresh: Fresh<T>) -> Cached<T> needs { std.sys.Clock } {
     let now = std.sys.Clock.wall()
-    let cached = Cached {
+    Cached {
         content: Timestamped { data: fresh.data, last_updated: api.calendar.iso_millis(now) },
         expires_at: fresh.expires_at,
         stale_until: stale_until(now, fresh.expires_at),
     }
-    c.keep(key, cached)
-    Store.write(key, std.json.encode(cached.content.data), cached.expires_at)
-    cached
 }
 
 /// The stored entry of `key`. One that this version can't read counts as missing.

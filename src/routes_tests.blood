@@ -96,15 +96,14 @@ test "an upstream failure is a bad gateway that nobody caches" {
 
 test "a failing database doesn't keep upstream data from callers" {
     provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Telemetry.None
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Telemetry.None
     } {
         upstream_works()?
         http.ClientStubCtrl.on(.Post, .Any, 500, "")
         let db = api.neon.Database.from_url("postgres://user:secret@db.example.com/main", .None)?
         let writes = PendingWrite.queue()
-        defer writes.close_drain({ move pending => PendingWrite.release(move pending) })
-        // Nothing performs writes here, so they must not be waited for.
-        writes.close()
+        defer writes.release()
         provide {
             std.tasks.PoolTasks, Store.Neon(db, writes), Refreshes.None, Paniers.Live, Cinema.Live, Exchange.Api
         } {

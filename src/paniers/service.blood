@@ -20,7 +20,7 @@ pub fn Paniers.find(id: u64) -> Option<Cached<api.paniers.PanierDetail>> needs {
     Paniers.detail(id, .Expired)?
 }
 
-pub layer Paniers.Live: Paniers needs { http.Client, Store, Refreshes, Telemetry, std.sys.Clock } {
+pub layer Paniers.Live: Paniers needs { http.Client, Store, Refreshes, Telemetry, std.sys.Clock, std.tasks.Tasks } {
     let listings: Cache<Vec<api.paniers.PanierSummary>> = Cache.new()
     defer release_listings(move listings)
     let details: Cache<api.paniers.PanierDetail> = Cache.new()
@@ -33,11 +33,16 @@ pub layer Paniers.Live: Paniers needs { http.Client, Store, Refreshes, Telemetry
     fn detail(id: u64, accept: Accept) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable } {
         let key = "paniers:detail:$id"
         let listing = listing_in(listings, .Expired)?
+        if !listing.has_expired() {
+            let url = url_of(id, listing) ?? return .None
+            let detail = details.get_or_load(key, accept, { => try api.paniers.fetch_detail(id, url) })?
+            return .Some(vouched(id, move detail, listing))
+        }
         if url_of(id, listing) is .Some(_) && details.find(key, accept)? is .Some(detail) {
             return .Some(vouched(id, move detail, listing))
         }
         // An expired listing may lack a new basket, or have one that is gone or has another address by now.
-        if listing.has_expired() { listing = listing_in(listings, .Current)? }
+        listing = listing_in(listings, .Current)?
         let url = url_of(id, listing) ?? return .None
         .Some(details.load(key, { => try api.paniers.fetch_detail(id, url) })?)
     }
@@ -77,7 +82,7 @@ priv fn url_of(id: u64, listing: Cached<Vec<api.paniers.PanierSummary>>) -> Opti
 
 priv fn listing_in(listings: Cache<Vec<api.paniers.PanierSummary>>, accept: Accept)
     -> Cached<Vec<api.paniers.PanierSummary>>
-    needs { http.Client, Store, Refreshes, Telemetry, std.sys.Clock } fails { Unavailable }
+    needs { http.Client, Store, Refreshes, Telemetry, std.sys.Clock, std.tasks.Tasks } fails { Unavailable }
 {
     let listing = listings.get_or_load("paniers:list", accept, { => try api.paniers.fetch_listing() })?
     if listing.has_expired() { Refreshes.request(.Paniers) }

@@ -48,7 +48,8 @@ pub fn Upstream.fetch(site: Upstream, url: str) -> str
         },
         .Err(error) => {
             fetched.error = error.describe()
-            Telemetry.record("upstream_fetch", fetched)
+            // A fetch that the store made useless says nothing about the site.
+            if !std.tasks.scope_cancelled() { Telemetry.record("upstream_fetch", fetched) }
             fail Unavailable { reason: error.describe() }
         },
     }
