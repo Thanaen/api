@@ -66,6 +66,9 @@ priv fn with_telemetry(settings: Settings, signals: std.sys.SignalWatcher)
     outcome?
 }
 
+/// How long the write in progress may still take when the server stops.
+priv const LAST_WRITE_NS: u64 = 5_000_000_000
+
 /// Runs the server with a task beside it that stores what it fetches.
 priv fn with_store(settings: Settings, signals: std.sys.SignalWatcher)
     needs {
@@ -78,12 +81,18 @@ priv fn with_store(settings: Settings, signals: std.sys.SignalWatcher)
         return
     }
     let writes = PendingWrite.queue()
+    let written = std.sync.Shared.new(std.sync.WaitFlag.new())
+    defer std.sync.Shared.release(move written)
     let outcome: Result<(), Stopped> = scope {
-        let writer = fork { perform_writes(db, writes) }
+        let writer = fork {
+            perform_writes(db, writes)
+            written.with({ flag => flag.notify_all() })
+        }
         let ended: Result<(), Stopped> = provide { Store.Neon(db, writes) } { try serve(settings.port, signals) }
         writes.close()
         drop_pending(writes)
-        writer.join_ok()
+        // The telemetry still has to go out after this, before the platform kills the process.
+        if written.with({ flag => flag.wait_timeout(LAST_WRITE_NS) }) { writer.join_ok() } else { writer.cancel() }
         ended
     }
     writes.close_drain({ move pending => PendingWrite.release(move pending) })

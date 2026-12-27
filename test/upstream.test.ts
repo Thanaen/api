@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { Errors } from "typebox/schema";
 
-import { serverUrl } from "./server";
+import { serverUrl, startServer } from "./server";
 
 const TIMEOUT = { timeout: 30_000 };
 const url = await serverUrl();
@@ -44,3 +44,28 @@ describe.each(["/paniersdeladour/paniers/", "/moncine/movies/"])("%s", (list) =>
     TIMEOUT,
   );
 });
+
+test(
+  "answers and stops in time though the database hangs",
+  async () => {
+    const database = Bun.serve({
+      port: 0,
+      idleTimeout: 60,
+      fetch: () => new Promise<Response>(() => {}),
+    });
+    try {
+      const server = await startServer({
+        DATABASE_URL: "postgres://user:password@db.example.com/main",
+        NEON_LOCAL_FETCH_ENDPOINT: `http://localhost:${database.port}`,
+      });
+      expect((await fetch(new URL("/moncine/movies/", server.url))).status).toBe(200);
+
+      const stopping = performance.now();
+      expect(await server.stop()).toBe(0);
+      expect(performance.now() - stopping).toBeLessThan(10_000);
+    } finally {
+      await database.stop(true);
+    }
+  },
+  TIMEOUT,
+);
