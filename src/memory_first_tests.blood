@@ -1,0 +1,89 @@
+namespace api
+
+/// Answers 599 where the request would go to a worker.
+priv layer Exchange.MemoryOnly: http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(respond_from_memory(meta, req) ?? http.Response.empty(599))
+    }
+}
+
+priv fn tool_calls(names: Vec<str>) -> http.TestReq {
+    let calls = [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\"}}"
+        for name in names
+    ]
+    http.TestReq.post("/mcp")
+        .header("accept", "application/json, text/event-stream")
+        .body_json("[${std.text.join(calls, ",")}]")
+}
+
+test "memory answers what it has, and never asks the sites for the rest" {
+    let events = QueuedEvent.queue()
+    defer events.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
+        Telemetry.Queued(events), Paniers.Live, Cinema.Live, Exchange.MemoryOnly
+    } {
+        upstream_works()?
+        let server = http.TestServer.new()?
+        let movies = http.TestReq.get("/moncine/movies")
+        let baskets = http.TestReq.get("/paniersdeladour/paniers")
+        let basket = http.TestReq.get("/paniersdeladour/paniers/3")
+        for request in [movies.clone(), baskets.clone(), basket.clone(), tool_calls(["list_cinema_movies"])] {
+            assert server.call(request).status == 599
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        assert events.try_recv() is .Err(_)
+
+        let _ = Cinema.list()?
+        let _ = Paniers.list()?
+        let fetched = http.ClientStubCtrl.request_count()
+        for request in [movies.clone(), baskets, tool_calls(["list_cinema_movies", "list_paniers"])] {
+            assert server.call(request).status == 200
+        }
+        assert server.get("/moncine/movies/0").status == 404
+        assert server.get("/paniersdeladour/paniers/999").status == 404
+        // The list is in memory, the basket isn't.
+        assert server.call(basket).status == 599
+        let _ = Paniers.find(3)?
+        assert server.call(basket).status == 200
+
+        std.sys.Clock.Test.advance(std.time.nanos(8 * 86_400_000_000_000))
+        assert server.call(movies).status == 599
+        assert http.ClientStubCtrl.request_count() == fetched + 1
+    }
+}
+
+test "a request that goes on to a worker leaves no events behind" {
+    let events = QueuedEvent.queue()
+    defer events.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
+        Telemetry.Queued(events), Paniers.Live, Cinema.Live, Exchange.MemoryOnly
+    } {
+        upstream_works()?
+        let server = http.TestServer.new()?
+        let _ = Cinema.list()?
+        for _ in 0..2 { assert events.try_recv()?.event.name == "upstream_fetch" }
+        // The first call has its answer in memory, the second doesn't.
+        assert server.call(tool_calls(["list_cinema_movies", "list_paniers"])).status == 599
+        assert events.try_recv() is .Err(_)
+
+        assert server.call(tool_calls(["list_cinema_movies"])).status == 200
+        assert events.try_recv()?.event.name == "mcp_tool_call"
+        assert events.try_recv()?.event.name == "api_request"
+        assert events.try_recv() is .Err(_)
+    }
+}
+
+test "a big batch goes to a worker" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.None, Paniers.Live,
+        Cinema.Live, Exchange.MemoryOnly
+    } {
+        let server = http.TestServer.new()?
+        assert server.call(tool_calls(["none" for _ in 0..10])).status == 200
+        assert server.call(tool_calls(["none" for _ in 0..90])).status == 599
+    }
+}

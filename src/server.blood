@@ -33,8 +33,9 @@ pub fn serve(port: u16, signals: std.sys.SignalWatcher)
     }
     fails { Stopped }
 {
+    let worker_count = std.num.min(WORKERS, http.WorkerPool.max_workers())
     let pool = http.WorkerPool.new(http.WorkerConfig {
-        workers: std.num.min(WORKERS, http.WorkerPool.max_workers()),
+        workers: worker_count,
         offload: http.OffloadOptions { max_in_flight: MAX_IN_FLIGHT },
     }) catch {
         _ => fail Stopped { reason: "could not start the workers" },
@@ -53,7 +54,7 @@ pub fn serve(port: u16, signals: std.sys.SignalWatcher)
     provide { Paniers.Live, Cinema.Live, http.SseHub.None, WorkerHandler.Api } {
         scope {
             let workers = fork { pool.run() }
-            let ended: Result<(), Stopped> = try answer_requests(move server, signals, pool)
+            let ended: Result<(), Stopped> = try answer_requests(move server, signals, pool, worker_count)
             pool.close()
             workers.join_ok()
             ended?
@@ -61,13 +62,21 @@ pub fn serve(port: u16, signals: std.sys.SignalWatcher)
     }
 }
 
-priv fn answer_requests(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool)
+priv fn answer_requests(
+    move server: http.BoundServer,
+    signals: std.sys.SignalWatcher,
+    pool: http.WorkerPool,
+    workers: u64,
+)
     needs {
         Paniers, Cinema, Telemetry, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals
     }
     fails { Stopped }
 {
-    provide { http.WorkerLane.FromPool(pool), Exchange.Api, http.Ticker.None, http.PipeLane.None } {
+    provide {
+        http.WorkerLane.FromPool(pool), WorkerLane.MemoryFirst(workers), Exchange.Api, http.Ticker.None,
+        http.PipeLane.None
+    } {
         server.run_on_signals(signals) catch {
             std.sys.IoError { kind, .. } => fail Stopped { reason: "the server stopped: $kind" },
             _ => fail Stopped { reason: "two routes conflict" },

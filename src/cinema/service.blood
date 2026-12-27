@@ -4,6 +4,8 @@ namespace api
 pub shareable service Cinema {
     /// The movies showing this week.
     fn list() -> Cached<Vec<api.cinema.Movie>> fails { Unavailable };
+    /// What `list` returns, if memory has it.
+    fn recall_list() -> Option<Cached<Vec<api.cinema.Movie>>>;
 }
 
 pub layer Cinema.Live: Cinema needs { http.Client, Store, Telemetry, std.sys.Clock } {
@@ -13,6 +15,8 @@ pub layer Cinema.Live: Cinema needs { http.Client, Store, Telemetry, std.sys.Clo
     fn list() -> Cached<Vec<api.cinema.Movie>> fails { Unavailable } {
         programmes.get_or_load("cinema:list", { => try api.cinema.fetch_programme() })?
     }
+
+    fn recall_list() -> Option<Cached<Vec<api.cinema.Movie>>> { programmes.in_memory("cinema:list") }
 }
 
 // A layer's cleanup step can't call a generic function.

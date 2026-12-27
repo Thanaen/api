@@ -6,6 +6,10 @@ pub shareable service Paniers {
     fn list() -> Cached<Vec<api.paniers.PanierSummary>> fails { Unavailable };
     /// The basket on sale with this id.
     fn find(id: u64) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable };
+    /// What `list` returns, if memory has it.
+    fn recall_list() -> Option<Cached<Vec<api.paniers.PanierSummary>>>;
+    /// What `find` returns, if memory has it.
+    fn recall(id: u64) -> Option<Option<Cached<api.paniers.PanierDetail>>>;
 }
 
 pub layer Paniers.Live: Paniers needs { http.Client, Store, Telemetry, std.sys.Clock } {
@@ -23,6 +27,14 @@ pub layer Paniers.Live: Paniers needs { http.Client, Store, Telemetry, std.sys.C
         let .Some(i) = listing.content.data.find_index({ panier => panier.id == id }) else { return .None }
         let url = listing.content.data[i].url.clone()
         .Some(details.get_or_load("paniers:detail:$id", { => try api.paniers.fetch_detail(id, url) })?)
+    }
+
+    fn recall_list() -> Option<Cached<Vec<api.paniers.PanierSummary>>> { listings.in_memory("paniers:list") }
+
+    fn recall(id: u64) -> Option<Option<Cached<api.paniers.PanierDetail>>> {
+        let listing = listings.in_memory("paniers:list") ?? return .None
+        if listing.content.data.find_index({ panier => panier.id == id }) is .None { return .Some(.None) }
+        .Some(.Some(details.in_memory("paniers:detail:$id") ?? return .None))
     }
 }
 

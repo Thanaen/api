@@ -1,0 +1,101 @@
+/// Answers from memory on the thread that reads the requests.
+///
+/// A worker can wait seconds for a site or for the database. Once all of them do, a request that needs a
+/// worker waits too, even when its answer is in memory.
+namespace api
+
+/// A longer body, such as a big MCP batch, would hold up the thread that every request shares.
+priv const MAX_BODY: u64 = 4_096
+
+/// The failure of a lookup that memory can't answer.
+priv fn missing(missed: std.sync.Atomic<bool>) -> Unavailable {
+    missed.store(true, .Relaxed)
+    Unavailable { reason: "not in memory" }
+}
+
+/// Fails where the movies would have to be fetched.
+priv layer Cinema.FromMemory(missed: std.sync.Atomic<bool>): Cinema needs { Cinema } {
+    fn list() -> Cached<Vec<api.cinema.Movie>> fails { Unavailable } { Cinema.recall_list() ?? fail missing(missed) }
+    fn recall_list() -> Option<Cached<Vec<api.cinema.Movie>>> { Cinema.recall_list() }
+}
+
+/// Fails where the baskets would have to be fetched.
+priv layer Paniers.FromMemory(missed: std.sync.Atomic<bool>): Paniers needs { Paniers } {
+    fn list() -> Cached<Vec<api.paniers.PanierSummary>> fails { Unavailable } {
+        Paniers.recall_list() ?? fail missing(missed)
+    }
+    fn find(id: u64) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable } {
+        Paniers.recall(id) ?? fail missing(missed)
+    }
+    fn recall_list() -> Option<Cached<Vec<api.paniers.PanierSummary>>> { Paniers.recall_list() }
+    fn recall(id: u64) -> Option<Option<Cached<api.paniers.PanierDetail>>> { Paniers.recall(id) }
+}
+
+/// Keeps events until it is known whether the answer they describe is sent.
+priv layer Telemetry.Held(events: std.sync.Mutex<Vec<Event>>): Telemetry {
+    fn capture(move event: Event) { events.with { mut held => held.push(move event) } }
+}
+
+/// The answer to `req`, or `None` when it takes more than memory.
+priv fn respond_from_memory(meta: http.RequestMeta, req: http.Request) -> Option<http.Response>
+    needs { Paniers, Cinema, Telemetry, std.sys.Clock }
+{
+    if req.body_bytes().len() > MAX_BODY { return .None }
+    let missed = std.sync.Atomic.new(false)
+    let events: std.sync.Mutex<Vec<Event>> = std.sync.Mutex.new([])
+    let response = try_respond(meta, req, missed, events)
+    let held = std.sync.Mutex.into_inner(move events)
+    if missed.load(.Relaxed) { return .None }
+    for event in move held { Telemetry.capture(move event) }
+    .Some(move response)
+}
+
+/// The answer to `req` if nothing sets `missed`, and the events to capture when it is sent.
+priv fn try_respond(
+    meta: http.RequestMeta,
+    req: http.Request,
+    missed: std.sync.Atomic<bool>,
+    events: std.sync.Mutex<Vec<Event>>,
+) -> http.Response needs { Paniers, Cinema, std.sys.Clock } {
+    provide { Paniers.FromMemory(missed), Cinema.FromMemory(missed), Telemetry.Held(events) } { respond(meta, req) }
+}
+
+/// Hands the workers only the requests that memory can't answer.
+///
+/// An MCP answer takes longer to write than a list, so one of the `workers` does it as long as one is free.
+pub layer WorkerLane.MemoryFirst(workers: u64): http.WorkerLane
+    needs { http.WorkerLane, Paniers, Cinema, Telemetry, std.sys.Clock }
+{
+    // The server drains the lane after it submits, in the same turn of its loop, so nothing has to wake it.
+    let answers: std.sync.Mutex<Vec<http.OffloadResult<http.Outcome>>> = std.sync.Mutex.new([])
+
+    fn try_submit(
+        reactor_id: u64,
+        conn: http.ConnId,
+        meta: http.RequestMeta,
+        move req: http.Request,
+        move body: http.CompletedBody,
+    ) -> Result<(), (http.Overloaded, http.Request)> {
+        let for_worker = endpoint_of(req) is .Some(.Mcp) && http.WorkerLane.in_flight() < workers
+        let answer: Option<http.Response> = if for_worker { .None } else { respond_from_memory(meta, req) }
+        let .Some(response) = answer else {
+            return http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
+        }
+        answers.with { mut ready => ready.push(http.OffloadResult { conn, value: .Reply(move response) }) }
+        .Ok(())
+    }
+    fn drain_into(reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        let ready = answers.with({ mut ready => std.mem.take(mut ready) })
+        let count = ready.len()
+        for answer in move ready { out.push(move answer) }
+        count + http.WorkerLane.drain_into(reactor_id, mut out)
+    }
+    fn is_active() -> bool { http.WorkerLane.is_active() }
+    fn is_closed() -> bool { http.WorkerLane.is_closed() }
+    fn max_response_bytes() -> u64 { http.WorkerLane.max_response_bytes() }
+    fn claim_reactor(reactor_id: u64, move wake: http.OffloadWake) -> bool {
+        http.WorkerLane.claim_reactor(reactor_id, move wake)
+    }
+    fn release_reactor(reactor_id: u64) { http.WorkerLane.release_reactor(reactor_id) }
+    fn in_flight() -> u64 { http.WorkerLane.in_flight() }
+}
