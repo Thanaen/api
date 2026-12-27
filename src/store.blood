@@ -15,11 +15,11 @@ pub shareable service Store {
     fn write(key: str, json: str, expires_at: std.time.Timestamp);
 }
 
-/// Neon suspends an idle database, and waking it can take several seconds. That is longer than
-/// fetching the data again from the upstream site.
+/// How long a read may take. Neon suspends an idle database, and waking it can take several seconds: only a
+/// caller whose upstream site fails or is slow waits this long.
 priv const DEADLINE_MS: u64 = 1_500
-/// How long a read may take before the upstream site is asked as well. An awake database answers the first
-/// read of a process, connection included, in 60 to 75 ms.
+/// How long a read may take before the upstream site is asked as well. An awake database answers in
+/// less than 75 ms, connection included.
 priv const SLOW_READ_MS: u64 = 100
 /// Nobody waits for a write, so it can outlast the wake-up.
 priv const WRITE_TIMEOUT_MS: u64 = 20_000
@@ -102,7 +102,8 @@ priv fn read_entry(db: api.neon.Database, key: str) -> Option<StoredEntry>
     }
     try {
         let rows = db.rows<CacheRow>(query, DEADLINE_MS)?
-        if timer.elapsed_ms() >= SLOW_READ_MS { record_slow_read(timer.elapsed_ms(), true) }
+        let duration_ms = timer.elapsed_ms()
+        if duration_ms >= SLOW_READ_MS { record_slow_read(duration_ms, true) }
         let .Some(row) = rows.get_view(0) else { return .None }
         .Some(StoredEntry {
             json: row.data.clone(),

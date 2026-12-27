@@ -42,8 +42,8 @@ API_URL=http://localhost:8080 bun test test/app.test.ts test/mcp.test.ts
 The API uses a two-tier caching strategy to minimize upstream scraping:
 
 1. **L1 — In-memory** (`src/cache.blood`): TTL-based map. Fastest, but lost on every Vercel cold start.
-2. **L2 — Neon PostgreSQL** (`src/store.blood`): Persistent cache, over the SQL-over-HTTP endpoint of Neon (`src/neon.blood`). Survives cold starts. Stores up to 4 historical entries per cache key. If it fails or takes more than 1.5 s, the API goes on without it.
-3. **Upstream scrape**: Falls through to scraping when both caches miss.
+2. **L2 — Neon PostgreSQL** (`src/store.blood`): Persistent cache, over the SQL-over-HTTP endpoint of Neon (`src/neon.blood`). Survives cold starts. Stores up to 4 historical entries per cache key. A read that takes more than 100 ms no longer holds up the upstream scrape: the first of the two to return data wins. Writes happen in the background.
+3. **Upstream scrape**: Scrapes when both caches miss, or when the database is slow or down.
 
 ### Environment Variables
 

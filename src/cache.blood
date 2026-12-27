@@ -119,7 +119,7 @@ priv fn first_found<T: std.Json + std.Clone + std.Storable + std.Portable + std.
     scope {
         let race = std.tasks.scope_token()
         // In a scope of its own, because a task can't use the token of the scope it belongs to.
-        let found: Result<Found<T>, Unavailable> = scope {
+        scope {
             // The read stays on this thread: on a busy CPU, a new task can start later than the store answers.
             let loading = fork {
                 let _ = missing.wait_cancel(.Some(SLOW_READ_MS * 1_000_000))
@@ -143,7 +143,6 @@ priv fn first_found<T: std.Json + std.Clone + std.Storable + std.Portable + std.
                 },
             }
         }
-        found
     }
 }
 

@@ -107,6 +107,17 @@ test "upstream is not asked when the store has the entry in time" {
     assert loads.load(.Acquire) == 0
 }
 
+test "upstream is asked at once when the store has nothing" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, Store.None } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        let timer = std.time.Timer.start()
+        for i in 0..10 { let _ = cache.get_or_load("key$i", { => Result.Ok(for_a_minute("fetched")) })? }
+        // Ten misses, so that a busy machine can delay a few of them.
+        assert timer.elapsed_ms() < 10 * SLOW_READ_MS
+    }
+}
+
 @timeout(ms: 5_000)
 test "a store that is slow to answer is not waited for" {
     let written: std.sync.Channel<str> = std.sync.Channel.new(4)
