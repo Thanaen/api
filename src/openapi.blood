@@ -231,7 +231,7 @@ pub const DOCUMENT: str = r##"{
       "get": {
         "operationId": "getPanierById",
         "summary": "Get panier detail by ID",
-        "description": "Returns full details for a specific seasonal basket, including its description, weight, servings, and a composition table listing each product with its geographic origin. Returns 404 if no listed basket matches the given ID.",
+        "description": "Returns full details for a specific seasonal basket, including its description, weight, servings, and a composition table listing each product with its geographic origin. Returns 404 if no listed basket matches the given ID. For a short time after the weekly change, up to an hour, the previous details may still be returned, even for a basket that is no longer listed, while the new ones are fetched.",
         "tags": [
           "Paniers de l'Adour"
         ],
@@ -347,7 +347,7 @@ pub const DOCUMENT: str = r##"{
       "get": {
         "operationId": "getCinemaMovieById",
         "summary": "Get movie detail by ID",
-        "description": "Returns full details for a specific movie currently showing at Mon Ciné Anglet, including synopsis, casting, direction, and production studio. Returns 404 if no movie in the current programme matches the given ID.",
+        "description": "Returns full details for a specific movie currently showing at Mon Ciné Anglet, including synopsis, casting, direction, and production studio. Returns 404 if no movie in the current programme matches the given ID. For a short time after the weekly change, up to an hour, the previous details may still be returned, even for a movie that is no longer showing, while the new programme is fetched.",
         "tags": [
           "Mon Ciné Anglet"
         ],
