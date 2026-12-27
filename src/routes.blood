@@ -49,7 +49,7 @@ priv fn endpoint_of(req: http.Request) -> Option<Endpoint> {
 
 /// The answer to `req`, recorded in telemetry.
 priv fn respond(meta: http.RequestMeta, req: http.Request) -> http.Response
-    needs { Paniers, Cinema, Telemetry, std.sys.Clock }
+    needs { Paniers, Cinema, Telemetry, std.sys.Clock, std.tasks.Tasks }
 {
     let path = std.text.from_utf8_lossy(req.path())
     let to_mcp = path == "/mcp" || path == "/mcp/"

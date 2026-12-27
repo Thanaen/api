@@ -7,9 +7,12 @@ namespace api.mcp
 priv const CATALOG_TTL_MS: u64 = 300_000
 /// A longer batch would let one request ask for any amount of work.
 priv const BATCH_LIMIT: u64 = 100
+/// Messages of one batch answered at once. Each may hold a thread while it waits for an upstream site, and
+/// the threads of the process are limited.
+priv const BATCH_CONCURRENCY: u64 = 8
 
 /// What answering an MCP client takes.
-pub bundle Backend = { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock }
+pub bundle Backend = { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock, std.tasks.Tasks }
 
 /// The answer to any request on the endpoint.
 pub fn respond(req: http.Request) -> http.Response needs { Backend } {
@@ -116,7 +119,7 @@ priv fn answer_batch(req: http.Request, headers: Headers, messages: Vec<Message>
     answer_legacy(req, headers, messages)
 }
 
-/// Answers every request among `messages`, each in its own event.
+/// Answers every request among `messages`, each in its own event, in the order of the requests.
 priv fn answer_legacy(req: http.Request, headers: Headers, messages: Vec<Message>) -> http.Response needs { Backend } {
     let accepted = std.text.lower(req.header("accept") ?? "")
     if !std.text.contains(accepted, "application/json") || !std.text.contains(accepted, "text/event-stream") {
@@ -126,11 +129,33 @@ priv fn answer_legacy(req: http.Request, headers: Headers, messages: Vec<Message
     if headers.version is .Some(version) && !starts && !is_legacy(version) {
         return refuse(400, SERVER_ERROR, "Bad Request: Unsupported protocol version: $version (supported versions: ${std.text.join(LEGACY_VERSIONS.to_vec(), ", ")})")
     }
+    let order = repeats_last(messages)
+    let outcomes: Vec<Option<str>> = std.tasks.for_n_bounded(order.len(), BATCH_CONCURRENCY, { at =>
+        let .Request { id, call } = messages[order[at]] else { return .None }
+        .Some(answer_message(id, try legacy_result(call)))
+    })
+    let slots: Vec<Option<str>> = [.None for _ in messages]
+    for at in 0..order.len() { slots[order[at]] = std.mem.replace(mut outcomes[at], .None) }
     let answers: Vec<str> = []
-    for message in messages {
-        if message is .Request { id, call } { answers.push(answer_message(id, try legacy_result(call))) }
-    }
+    for slot in move slots { if move slot is .Some(answer) { answers.push(move answer) } }
     if answers.is_empty() { http.Response.empty(202) } else { event_stream(answers) }
+}
+
+/// The places of `messages`, with those that ask again for the same thing at the end. Started in the order of
+/// the batch, they could all wait for one hung page while nothing asks for the others.
+priv fn repeats_last(messages: Vec<Message>) -> Vec<u64> {
+    let seen: Set<str> = Set.new()
+    let order: Vec<u64> = []
+    let repeats: Vec<u64> = []
+    for i in 0..messages.len() {
+        let asked = match messages[i] {
+            .Request { call, .. } => "${call.method} ${std.json.encode(call.params)}",
+            _ => "",
+        }
+        if seen.insert(asked) { order.push(i) } else { repeats.push(i) }
+    }
+    for i in repeats { order.push(i) }
+    order
 }
 
 priv fn is_legacy(version: str) -> bool {
