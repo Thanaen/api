@@ -64,6 +64,17 @@ test "what isn't listed is not found, and what isn't a number is invalid" {
     }
 }
 
+test "upstream sites are asked for compressed answers" {
+    provide { std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), Offline } {
+        upstream_works()?
+        let server = http.TestServer.new()?
+        assert server.get("/moncine/movies").status == 200
+        for sent in http.ClientStubCtrl.requests() {
+            assert std.text.contains(sent.headers.get("accept-encoding") ?? "", "gzip")
+        }
+    }
+}
+
 test "an upstream failure is a bad gateway that nobody caches" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()), Offline } {
         let server = http.TestServer.new()?

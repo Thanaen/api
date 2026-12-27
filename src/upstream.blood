@@ -32,7 +32,9 @@ pub fn Upstream.fetch(site: Upstream, url: str) -> str
     let timer = std.time.Timer.start()
     let request = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: UPSTREAM_TIMEOUT_MS })
     // Only here: the database and PostHog must not pass their credentials on to another host.
-    let answer: Result<http.ClientResponse, http.ClientError> = provide { http.Client.Redirects(http.RedirectConfig {}) } {
+    let answer: Result<http.ClientResponse, http.ClientError> = provide {
+        http.Client.Redirects(http.RedirectConfig {}), http.Client.DecompressWith(http.DecompressConfig {})
+    } {
         try http.Client.execute(request)
     }
     let fetched = UpstreamFetch { source: site.name.clone(), url: url.clone(), status_code: .None, ok: false, duration_ms: timer.elapsed_ms() }
