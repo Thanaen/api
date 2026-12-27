@@ -42,3 +42,20 @@ test "truncated and malformed markup never traps" {
         assert d.all(Selector {}).len() <= 1
     }
 }
+
+test "a nested list or table does not end the item that holds it" {
+    let d = Document.parse("<ul><li>a<ul><li>b<li>c</ul><li>d</ul>")
+    let items = d.all(Selector { tag: "li" })
+    assert [d.text(item) for item in items] == ["abc", "b", "c", "d"]
+    let t = Document.parse("<tr><td>a<table><tr><td>b</table><td>c")
+    assert [t.text(cell) for cell in t.all(Selector { tag: "td" })] == ["ab", "b", "c"]
+}
+
+test "a page of unclosed and stray tags is read in linear time" {
+    // The runner stops a test after 30 s. A search of the open elements for each stray tag takes longer.
+    let n: u64 = 200_000
+    let unclosed = std.text.repeat("<b>", n)
+    for page in ["$unclosed${std.text.repeat("</i>", n)}", "<p><div>$unclosed${std.text.repeat("<p/>", n)}"] {
+        assert Document.parse(page).all(Selector { tag: "b" }).len() == n
+    }
+}

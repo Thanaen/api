@@ -59,6 +59,13 @@ pub fn parse_listing(html: str) -> Listing fails { api.Unavailable } {
     listing
 }
 
+// Compiled with the server, because that takes longer than the rest of the page. A pattern that doesn't compile is
+// `None`, and fails the tests of this file.
+priv const WEIGHT: Option<regex.Matcher> =
+    (try regex.Matcher.compile(r"(?i)environ\s+[0-9]+(?:[.,][0-9]+)?\s*kg", regex.CompileOptions {})).ok()
+priv const SERVINGS: Option<regex.Matcher> =
+    (try regex.Matcher.compile(r"(?i)pour\s+[0-9]+\s+(?:.{1,20}?\s)?personnes?\b", regex.CompileOptions {})).ok()
+
 pub fn parse_detail(html: str, id: u64) -> PanierDetail fails { api.Unavailable } {
     let page = api.markup.Document.parse(html)
     let name = text_of(page, page.first(api.markup.Selector { tag: "h1", classes: ["h1"], itemprop: "name" }))
@@ -80,8 +87,8 @@ pub fn parse_detail(html: str, id: u64) -> PanierDetail fails { api.Unavailable 
     if page.first(about) is .Some(node) {
         let text = page.text(node)
         detail.description = text_of(page, page.first_in(node, api.markup.Selector { tag: "p" }))
-        detail.weight = first_match(text, r"(?i)environ\s+[0-9]+(?:[.,][0-9]+)?\s*kg")
-        detail.servings = first_match(text, r"(?i)pour\s+[0-9]+\s+(?:.{1,20}?\s)?personnes?\b")
+        detail.weight = first_match(text, WEIGHT)
+        detail.servings = first_match(text, SERVINGS)
         detail.composition = composition_of(page, node)
     }
     detail
@@ -103,9 +110,8 @@ priv fn composition_of(page: api.markup.Document, about: api.markup.Node) -> Vec
 }
 
 /// What `pattern` first matches in `text`, or `""`.
-priv fn first_match(text: str, pattern: str) -> str {
-    // The patterns are constants, so one that doesn't compile fails every test of this file.
-    let matcher = regex.Matcher.compile(pattern, regex.CompileOptions {}) catch { regex.Refused { .. } => return "" }
+priv fn first_match(text: str, pattern: Option<regex.Matcher>) -> str {
+    let .Some(matcher) = pattern else { return "" }
     match regex.find(matcher, text) {
         .Some(span) => text[span.lo..span.hi].clone(),
         .None => "",
