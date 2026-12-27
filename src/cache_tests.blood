@@ -246,6 +246,7 @@ test "a load that joins the lookup of a caller with lower demands still returns 
         let cache: Cache<str> = Cache.new()
         defer cache.release()
         let loaded = ""
+        let asked_again = true
         scope {
             let lookup = fork { try cache.get_or_load("key", .Expired, { =>
                 let _ = std.sync.WaitFlag.new().wait_cancel(.None)
@@ -254,7 +255,7 @@ test "a load that joins the lookup of a caller with lower demands still returns 
             let _ = (try asked.recv()).ok()
             let load = fork { try cache.load("key", { => Result.Ok(for_a_minute("new")) }) }
             // It joins the lookup, so it doesn't ask the store.
-            let asked_again = asked.recv_timeout(50_000_000) is .Ok(_)
+            asked_again = asked.recv_timeout(50_000_000) is .Ok(_)
             answer.close()
             let _ = lookup.join_ok()
             if load.join_ok() is .Ok(cached) { loaded = cached.content.data.clone() }
