@@ -5,6 +5,10 @@ An API that scrapes and serves structured data from [panierdeladour.com](https:/
 > [!WARNING]
 > Blood is an early pre-alpha. Its authors haven't had its TLS and cryptography audited, and advise against using them in production. This API uses them for every outgoing HTTPS request, including the ones that carry the database credentials.
 
+## Documentation
+
+Project decisions and feature design notes live in [`docs/`](./docs/).
+
 ## Development
 
 You need [Blood](https://github.com/anomalyco/blood#install) and Clang 16 or newer. Bun runs the end-to-end tests, the linter for TypeScript and the scripts of `package.json`.
