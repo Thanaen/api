@@ -124,8 +124,14 @@ test "the client that a request names must have a name and a version" {
 }
 
 test "the parts of a message that the server never reads are not copied" {
-    let document = std.json.Doc.parse("{\"id\":1.50,\"params\":{\"x\":[0,[0]],\"_meta\":{\"client\":{\"name\":\"t\",\"y\":{\"z\":0}}}}}")?
-    assert outline(document.root()).encode() == "{\"id\":1.50,\"params\":{\"x\":[],\"_meta\":{\"client\":{\"name\":\"t\",\"y\":{}}}}}"
+    let document = std.json.Doc.parse("{\"id\":1.50,\"params\":{\"x\":0,\"name\":[0,[0]],\"name\":[1],\"_meta\":{\"y\":{},\"$CLIENT_KEY\":{\"name\":\"t\",\"y\":0,\"version\":{\"id\":0}}}}}")?
+    assert outline(document.root()).encode() == "{\"id\":1.50,\"params\":{\"name\":[],\"_meta\":{\"$CLIENT_KEY\":{\"name\":\"t\",\"version\":{}}}}}"
+}
+
+test "a message with a member that JSON-RPC does not define is refused with its id" {
+    let document = std.json.Doc.parse("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\",\"x\":0}")?
+    let parsed = try parse_message(document.root())
+    assert parsed is .Err(refusal) && refusal.id.encode() == "7"
 }
 
 test "a subscription ends at once with a completion" {

@@ -21,7 +21,7 @@ priv enum Message {
 
 priv struct Call {
     method: str,
-    /// Its lists are always empty, and its deepest objects too: see [[outline]].
+    /// Holds only the members that the server reads: see [[outline]].
     params: Option<std.json.Value>,
 }
 
@@ -40,18 +40,26 @@ priv struct NotAMessage {
 /// The members that the server reads nest up to `params._meta.<client>.name`.
 priv const READ_DEPTH: u64 = 4
 
-/// A copy of `node` without what no answer depends on: the items of lists, and members nested deeper than
-/// `depth`. A full copy can take over 100 times the memory of its JSON, and the allocator keeps most of it.
+/// The name of every member that the server reads, at any depth.
+priv const READ_MEMBERS: [str; 17] = [
+    "jsonrpc", "id", "method", "params", "result", "error", "name", "arguments", "protocolVersion", "capabilities",
+    "clientInfo", "notifications", "version", "_meta", VERSION_KEY, CLIENT_KEY, CAPABILITIES_KEY,
+]
+
+/// A copy of `node` without what no answer depends on: the items of lists, members nested deeper than `depth`,
+/// and members that the server never reads. A full copy can take over 100 times the memory of its JSON, and
+/// the allocator keeps most of it.
 priv fn outline(node: std.json.DocNode, depth: u64 = READ_DEPTH) -> std.json.Value {
     match node.kind() {
         .Array => .List { items: std.buf.new() },
         .Object => {
             let keys = std.buf.new<str>()
             let values = std.buf.new<std.json.Value>()
-            let fields = node.fields()
-            while depth > 0 && fields.next(node) is .Some(field) {
-                keys.push(field.key_str())
-                values.push(outline(field.value, depth - 1))
+            for key in READ_MEMBERS {
+                if depth == 0 { break }
+                let .Some(given) = node.get(key) else { continue }
+                keys.push(key.clone())
+                values.push(outline(given, depth - 1))
             }
             .Object { keys, values }
         },
@@ -60,20 +68,24 @@ priv fn outline(node: std.json.DocNode, depth: u64 = READ_DEPTH) -> std.json.Val
     }
 }
 
-priv fn parse_message(value: std.json.Value) -> Message fails { NotAMessage } {
+priv fn parse_message(node: std.json.DocNode) -> Message fails { NotAMessage } {
+    let value = outline(node)
     let id = member(value, "id")
     let shown_id: std.json.Value = match id {
         .Some(given) => if given.is_str() || given.is_number() { given.clone() } else { .Null },
         .None => .Null,
     }
-    let .Object { keys, .. } = value else { fail NotAMessage { id: .Null } }
+    if !node.is_object() { fail NotAMessage { id: .Null } }
     let method = as_text(member(value, "method"))
     let allowed: Vec<str> = if method is .Some(_) {
         ["jsonrpc", "id", "method", "params"]
     } else {
         ["jsonrpc", "id", "result", "error"]
     }
-    for i in 0..keys.len() { if !allowed.contains(keys[i]) { fail NotAMessage { id: shown_id } } }
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        if !allowed.contains(field.key_str()) { fail NotAMessage { id: shown_id } }
+    }
     if as_text(member(value, "jsonrpc")) != .Some("2.0") { fail NotAMessage { id: shown_id } }
     if id is .Some(_) && !is_request_id(shown_id) { fail NotAMessage { id: shown_id } }
     let .Some(name) = method else {
