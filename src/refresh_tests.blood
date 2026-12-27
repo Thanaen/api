@@ -33,8 +33,8 @@ test "an expired entry is answered at once and fetched again once" {
     let paniers = RefreshQueue.new()
     defer paniers.release()
     provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.None,
-        Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None,
+        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
     } {
         let server = http.TestServer.new()?
         cinema_shows("1")
@@ -67,8 +67,8 @@ test "a site that is down is asked once a minute, and its expired entry goes aft
     let paniers = RefreshQueue.new()
     defer paniers.release()
     provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.None,
-        Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None,
+        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
     } {
         let server = http.TestServer.new()?
         cinema_shows("1")
@@ -97,8 +97,8 @@ test "what an expired list lacks is looked for in the current one" {
     let paniers = RefreshQueue.new()
     defer paniers.release()
     provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
-        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Store.None, Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
     } {
         let server = http.TestServer.new()?
         cinema_shows("1")
@@ -122,8 +122,8 @@ test "a basket is refreshed with its listing, on the queue of its site" {
     let paniers = RefreshQueue.new()
     defer paniers.release()
     provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
-        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Store.None, Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
     } {
         upstream_works()?
         let server = http.TestServer.new()?
@@ -145,8 +145,8 @@ test "a basket is only loaded from the current listing" {
     let paniers = RefreshQueue.new()
     defer paniers.release()
     provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
-        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Store.None, Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
     } {
         upstream_works()?
         let server = http.TestServer.new()?
@@ -174,8 +174,8 @@ test "a basket is not announced as current on the word of an expired listing" {
     let paniers = RefreshQueue.new()
     defer paniers.release()
     provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
-        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Store.None, Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
     } {
         // A basket without a price makes the listing incomplete, so it expires days before the basket below.
         let full = std.sys.Fs.read_text("test/fixtures/listing.html")?
@@ -195,8 +195,8 @@ test "a site that is down is asked for its listing once, not for each basket" {
     let paniers = RefreshQueue.new()
     defer paniers.release()
     provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
-        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Store.None, Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
     } {
         upstream_works()?
         http.ClientStubCtrl.on_get(

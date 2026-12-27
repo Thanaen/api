@@ -1,7 +1,7 @@
 namespace api
 
 /// Answers 599 where the request would go to a worker.
-priv layer Exchange.MemoryOnly: http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+priv layer Exchange.MemoryOnly: http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock, std.tasks.Tasks } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         .Reply(respond_from_memory(meta, req) ?? http.Response.empty(599))
@@ -22,7 +22,7 @@ test "memory answers what it has, and never asks the sites for the rest" {
     let queue = EventQueue.new()
     defer queue.release()
     provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None,
         Telemetry.Queued(queue), Refreshes.None, Paniers.Live, Cinema.Live, Exchange.MemoryOnly
     } {
         upstream_works()?
@@ -61,7 +61,7 @@ test "memory answers with expired data and asks for a refresh, but not for what 
     let paniers = RefreshQueue.new()
     defer paniers.release()
     provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None,
         Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.MemoryOnly
     } {
         upstream_works()?
@@ -89,7 +89,7 @@ test "a request that goes on to a worker leaves no events behind" {
     let queue = EventQueue.new()
     defer queue.release()
     provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None,
         Telemetry.Queued(queue), Refreshes.None, Paniers.Live, Cinema.Live, Exchange.MemoryOnly
     } {
         upstream_works()?
@@ -122,7 +122,7 @@ priv layer Exchange.ThroughLane: http.Exchange needs { http.WorkerLane } {
 
 /// The status of an MCP request with this body, 599 when it goes to a worker.
 priv fn mcp_status(body: str, available_workers: u64) -> u16
-    needs { Paniers, Cinema, std.sys.Clock } fails { http.RouteConflict }
+    needs { Paniers, Cinema, std.sys.Clock, std.tasks.Tasks } fails { http.RouteConflict }
 {
     let available = std.sync.Shared.new(std.sync.Atomic.new(available_workers))
     defer std.sync.Shared.release(move available)
@@ -137,7 +137,7 @@ priv fn mcp_status(body: str, available_workers: u64) -> u16
 test "MCP calls go to a worker unless all of them wait, and batches always do" {
     let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"
     provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Refreshes.None, Telemetry.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None, Refreshes.None, Telemetry.None,
         Paniers.Live, Cinema.Live
     } {
         assert mcp_status(ping, 1)? == 599
@@ -170,7 +170,7 @@ test "a worker isn't available while it looks further than memory" {
     let seen: std.sync.Channel<u64> = std.sync.Channel.new(4)
     defer seen.release()
     provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test,
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
         Store.Watching(available, seen), Refreshes.None, Telemetry.None, Paniers.Live, Cinema.Live,
         WorkerHandler.Api(available), Exchange.Worker
     } {

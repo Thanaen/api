@@ -54,7 +54,7 @@ priv layer Telemetry.Held(events: std.sync.Mutex<Vec<Event>>): Telemetry {
 
 /// The answer to `req`, or `None` when it takes more than memory.
 priv fn respond_from_memory(meta: http.RequestMeta, req: http.Request) -> Option<http.Response>
-    needs { Paniers, Cinema, Telemetry, std.sys.Clock }
+    needs { Paniers, Cinema, Telemetry, std.sys.Clock, std.tasks.Tasks }
 {
     let missed = std.sync.Atomic.new(false)
     let events: std.sync.Mutex<Vec<Event>> = std.sync.Mutex.new([])
@@ -73,7 +73,7 @@ priv fn try_respond(
     req: http.Request,
     missed: std.sync.Atomic<bool>,
     events: std.sync.Mutex<Vec<Event>>,
-) -> http.Response needs { Paniers, Cinema, std.sys.Clock } {
+) -> http.Response needs { Paniers, Cinema, std.sys.Clock, std.tasks.Tasks } {
     provide { Paniers.FromMemory(missed), Cinema.FromMemory(missed), Telemetry.Held(events) } { respond(meta, req) }
 }
 
@@ -83,7 +83,7 @@ priv fn try_respond(
 /// That stops while none of them is `available`, which means that all wait for a site or for the database.
 /// Requests in flight would be the wrong sign: many cached calls at once don't make the workers wait.
 pub layer WorkerLane.MemoryFirst(available: std.sync.Shared<std.sync.Atomic<u64>>): http.WorkerLane
-    needs { http.WorkerLane, Paniers, Cinema, Telemetry, std.sys.Clock }
+    needs { http.WorkerLane, Paniers, Cinema, Telemetry, std.sys.Clock, std.tasks.Tasks }
 {
     // The server drains the lane after it submits, in the same turn of its loop, so nothing has to wake it.
     let answers: std.sync.Mutex<Vec<http.OffloadResult<http.Outcome>>> = std.sync.Mutex.new([])

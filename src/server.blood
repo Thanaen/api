@@ -14,7 +14,7 @@ priv const MAX_HEAD: u64 = 32_768
 priv const MAX_BODY: u64 = 65_536
 
 /// Answers at once what needs no waiting, and leaves the rest to the workers.
-pub layer Exchange.Api: http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+pub layer Exchange.Api: http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock, std.tasks.Tasks } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         .Reply(respond(meta, req))
@@ -23,7 +23,7 @@ pub layer Exchange.Api: http.Exchange needs { Paniers, Cinema, Telemetry, std.sy
 
 /// Counts in `available` the workers that don't wait for a site or for the database.
 pub layer WorkerHandler.Api(available: std.sync.Shared<std.sync.Atomic<u64>>): http.WorkerHandler
-    needs { Paniers, Cinema, Telemetry, std.sys.Clock }
+    needs { Paniers, Cinema, Telemetry, std.sys.Clock, std.tasks.Tasks }
 {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if respond_from_memory(meta, req) is .Some(response) { return .Reply(move response) }
@@ -89,7 +89,8 @@ priv fn answer_requests(
     available: std.sync.Shared<std.sync.Atomic<u64>>,
 )
     needs {
-        Paniers, Cinema, Telemetry, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals
+        Paniers, Cinema, Telemetry, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals,
+        std.tasks.Tasks
     }
     fails { Stopped }
 {

@@ -7,9 +7,12 @@ namespace api.mcp
 priv const CATALOG_TTL_MS: u64 = 300_000
 /// A longer batch would let one request ask for any amount of work.
 priv const BATCH_LIMIT: u64 = 100
+/// Different requests of one batch answered at once. Each may hold a thread while it waits for an upstream
+/// site, and the threads of the process are limited.
+priv const BATCH_CONCURRENCY: u64 = 8
 
 /// What answering an MCP client takes.
-pub bundle Backend = { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock }
+pub bundle Backend = { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock, std.tasks.Tasks }
 
 /// The answer to any request on the endpoint.
 pub fn respond(req: http.Request) -> http.Response needs { Backend } {
@@ -118,7 +121,7 @@ priv fn answer_batch(req: http.Request, headers: Headers, messages: Vec<Message>
     answer_legacy(req, headers, messages)
 }
 
-/// Answers every request among `messages`, each in its own event.
+/// Answers every request among `messages`, each in its own event, in the order of the requests.
 priv fn answer_legacy(req: http.Request, headers: Headers, messages: Vec<Message>) -> http.Response needs { Backend } {
     let accepted = std.text.lower(req.header("accept") ?? "")
     if !std.text.contains(accepted, "application/json") || !std.text.contains(accepted, "text/event-stream") {
@@ -128,11 +131,33 @@ priv fn answer_legacy(req: http.Request, headers: Headers, messages: Vec<Message
     if headers.version is .Some(version) && !starts && !is_legacy(version) {
         return refuse(400, SERVER_ERROR, "Bad Request: Unsupported protocol version: $version (supported versions: ${std.text.join(LEGACY_VERSIONS.to_vec(), ", ")})")
     }
-    let answers: Vec<str> = []
-    for message in messages {
-        if message is .Request { id, call } { answers.push(answer_message(id, try legacy_result(call))) }
+    let groups = same_requests(messages)
+    let answered = std.tasks.for_n_bounded(groups.len(), BATCH_CONCURRENCY, { i =>
+        let answers: Vec<(u64, str)> = []
+        for place in groups[i] {
+            let .Request { id, call } = messages[place] else { continue }
+            answers.push((place, answer_message(id, try legacy_result(call))))
+        }
+        answers
+    })
+    let answers: Vec<(u64, str)> = []
+    for group in move answered { answers.append_move(move group) }
+    if answers.is_empty() { return http.Response.empty(202) }
+    answers.sort_by({ a, b => a.0.cmp(b.0) })
+    event_stream([answer.1.clone() for answer in answers])
+}
+
+/// The places of the requests among `messages`, grouped by what they ask for. Answered in turn, a group finds
+/// what its first request left in memory. At once, its requests would only wait for each other.
+priv fn same_requests(messages: Vec<Message>) -> Vec<Vec<u64>> {
+    let groups: Map<str, Vec<u64>> = Map.new()
+    for place in 0..messages.len() {
+        let .Request { call, .. } = messages[place] else { continue }
+        // Not the other parameters: `_meta` may hold a token that differs in each request.
+        let asked = "${call.method} ${std.json.encode(parameter(call, "name"))} ${std.json.encode(parameter(call, "arguments"))}"
+        groups.update_or_insert(asked, { => [place] }, { mut places => places.push(place) })
     }
-    if answers.is_empty() { http.Response.empty(202) } else { event_stream(answers) }
+    groups.values()
 }
 
 priv fn is_legacy(version: str) -> bool {
