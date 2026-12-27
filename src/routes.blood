@@ -98,15 +98,20 @@ priv fn answer(req: http.Request) -> http.Response needs { Paniers, Cinema, std.
     if req.method() is .Options { return preflight() }
     let .Some(endpoint) = endpoint_of(req) else { return not_found() }
     match endpoint {
-        .Home => http.Response.empty(302).with_header("location", "https://thanaen.dev"),
-        .Docs => http.Response.text(200, api.openapi.PAGE.clone()).with_content_type("text/html; charset=utf8"),
-        .OpenApi => http.Response.text(200, api.openapi.DOCUMENT.clone()).with_content_type(JSON_TYPE),
+        .Home => fixed(http.Response.empty(302).with_header("location", "https://thanaen.dev")),
+        .Docs => fixed(http.Response.text(200, api.openapi.PAGE.clone()).with_content_type("text/html; charset=utf8")),
+        .OpenApi => fixed(http.Response.text(200, api.openapi.DOCUMENT.clone()).with_content_type(JSON_TYPE)),
         .Paniers => data(try Paniers.list()),
         .Panier => panier(req.param(0) ?? ""),
         .Movies => data(try Cinema.list()),
         .Movie => found(try Cinema.find(decoded(req.param(0) ?? "")), "Movie not found"),
         .Mcp => not_found(),
     }
+}
+
+/// `response`, which only a deployment changes. The CDN keeps it for up to 30 days, but not past the next deployment.
+priv fn fixed(move response: http.Response) -> http.Response {
+    response.with_header("cache-control", "public, max-age=300, s-maxage=2592000")
 }
 
 priv fn preflight() -> http.Response {

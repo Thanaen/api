@@ -47,6 +47,8 @@ The API uses a two-tier caching strategy to minimize upstream scraping:
 
 An entry that expired less than an hour ago is still answered at once, while the API fetches a new one in the background (`src/refresh.blood`). Data that was only kept for a few minutes, such as an incomplete programme, is answered for as many minutes more. While the site is down, the API fetches each expired entry again once a minute at most, and answers 502 when the hour is over. What it has no recent entry for, such as an id that the expired list lacks, still waits for the site.
 
+The CDN of Vercel also keeps the home redirect and the documentation, which only change with a deployment, so most requests for them don't start a server.
+
 ### Environment Variables
 
 | Variable                    | Required | Description                                                                                                                                  |
