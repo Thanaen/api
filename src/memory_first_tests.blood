@@ -77,13 +77,80 @@ test "a request that goes on to a worker leaves no events behind" {
     }
 }
 
-test "a big batch goes to a worker" {
+/// Answers 599 where the lane passes the request on. `http.WorkerLane.None` has no workers and refuses it.
+priv layer Exchange.ThroughLane: http.Exchange needs { http.WorkerLane } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let submitted = http.WorkerLane.try_submit(0, meta.conn_id, meta, req.clone(), .Buffered)
+        if submitted is .Err(_) { return .Reply(http.Response.empty(599)) }
+        let answers: Vec<http.OffloadResult<http.Outcome>> = []
+        let _ = http.WorkerLane.drain_into(0, mut answers)
+        let answer = answers.pop() ?? return .Abort
+        answer.value
+    }
+}
+
+/// The status of an MCP request with this body, 599 when it goes to a worker.
+priv fn mcp_status(body: str, available_workers: u64) -> u16
+    needs { Paniers, Cinema, std.sys.Clock } fails { http.RouteConflict }
+{
+    let available = std.sync.Shared.new(std.sync.Atomic.new(available_workers))
+    defer std.sync.Shared.release(move available)
+    provide {
+        Telemetry.None, http.WorkerLane.None, WorkerLane.MemoryFirst(available), Exchange.ThroughLane
+    } {
+        let post = http.TestReq.post("/mcp").header("accept", "application/json, text/event-stream")
+        http.TestServer.new()?.call(post.body_json(body)).status
+    }
+}
+
+test "MCP calls go to a worker unless all of them wait, and batches always do" {
+    let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"
     provide {
         http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.None, Paniers.Live,
-        Cinema.Live, Exchange.MemoryOnly
+        Cinema.Live
     } {
+        assert mcp_status(ping, 1)? == 599
+        assert mcp_status(ping, 0)? == 200
+        assert mcp_status("\r\n [$ping]", 0)? == 599
+        assert mcp_status("$ping${" ".repeat(4_096)}", 0)? == 599
+    }
+}
+
+/// Hands every request to the worker's side.
+priv layer Exchange.Worker: http.Exchange needs { http.WorkerHandler } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        http.WorkerHandler.handle(meta, mut req, body)
+    }
+}
+
+/// An empty store that sends the count of available workers each time it is read.
+priv layer Store.Watching(available: std.sync.Shared<std.sync.Atomic<u64>>, seen: std.sync.Channel<u64>): Store {
+    fn read(_key: str) -> Option<StoredEntry> {
+        let _ = seen.try_send(available.with({ count => count.load(.Relaxed) }))
+        .None
+    }
+    fn write(_key: str, _json: str, _expires_at: std.time.Timestamp) {}
+}
+
+test "a worker isn't available while it looks further than memory" {
+    let available = std.sync.Shared.new(std.sync.Atomic.new(1))
+    defer std.sync.Shared.release(move available)
+    let seen: std.sync.Channel<u64> = std.sync.Channel.new(4)
+    defer seen.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test,
+        Store.Watching(available, seen), Telemetry.None, Paniers.Live, Cinema.Live, WorkerHandler.Api(available),
+        Exchange.Worker
+    } {
+        upstream_works()?
         let server = http.TestServer.new()?
-        assert server.call(tool_calls(["none" for _ in 0..10])).status == 200
-        assert server.call(tool_calls(["none" for _ in 0..90])).status == 599
+        for _ in 0..2 {
+            assert server.get("/moncine/movies").status == 200
+            assert available.with({ count => count.load(.Relaxed) }) == 1
+        }
+        assert seen.try_recv()? == 0
+        assert seen.try_recv() is .Err(_)
     }
 }

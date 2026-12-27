@@ -4,8 +4,18 @@
 /// worker waits too, even when its answer is in memory.
 namespace api
 
-/// A longer body, such as a big MCP batch, would hold up the thread that every request shares.
+/// A longer body takes too long to read on the thread that every request shares.
 priv const MAX_BODY: u64 = 4_096
+
+/// Whether `req` asks for little work. A batch of MCP calls can ask for a hundred lists.
+priv fn is_small(req: http.Request) -> bool {
+    let body = req.body_bytes()
+    if body.len() > MAX_BODY { return false }
+    for byte in body {
+        if byte != ' ' && byte != '\t' && byte != '\r' && byte != '\n' { return byte != '[' }
+    }
+    true
+}
 
 /// The failure of a lookup that memory can't answer.
 priv fn missing(missed: std.sync.Atomic<bool>) -> Unavailable {
@@ -40,7 +50,6 @@ priv layer Telemetry.Held(events: std.sync.Mutex<Vec<Event>>): Telemetry {
 priv fn respond_from_memory(meta: http.RequestMeta, req: http.Request) -> Option<http.Response>
     needs { Paniers, Cinema, Telemetry, std.sys.Clock }
 {
-    if req.body_bytes().len() > MAX_BODY { return .None }
     let missed = std.sync.Atomic.new(false)
     let events: std.sync.Mutex<Vec<Event>> = std.sync.Mutex.new([])
     let response = try_respond(meta, req, missed, events)
@@ -51,6 +60,8 @@ priv fn respond_from_memory(meta: http.RequestMeta, req: http.Request) -> Option
 }
 
 /// The answer to `req` if nothing sets `missed`, and the events to capture when it is sent.
+///
+/// Apart from its caller because layers can't borrow the locals of the function that provides them.
 priv fn try_respond(
     meta: http.RequestMeta,
     req: http.Request,
@@ -62,8 +73,10 @@ priv fn try_respond(
 
 /// Hands the workers only the requests that memory can't answer.
 ///
-/// An MCP answer takes longer to write than a list, so one of the `workers` does it as long as one is free.
-pub layer WorkerLane.MemoryFirst(workers: u64): http.WorkerLane
+/// The workers also get the MCP calls: on 4 cores they answer 25,000 a second from memory, and one thread 15,000.
+/// That stops while none of them is `available`, which means that all wait for a site or for the database.
+/// Requests in flight would be the wrong sign: many cached calls at once don't make the workers wait.
+pub layer WorkerLane.MemoryFirst(available: std.sync.Shared<std.sync.Atomic<u64>>): http.WorkerLane
     needs { http.WorkerLane, Paniers, Cinema, Telemetry, std.sys.Clock }
 {
     // The server drains the lane after it submits, in the same turn of its loop, so nothing has to wake it.
@@ -76,7 +89,8 @@ pub layer WorkerLane.MemoryFirst(workers: u64): http.WorkerLane
         move req: http.Request,
         move body: http.CompletedBody,
     ) -> Result<(), (http.Overloaded, http.Request)> {
-        let for_worker = endpoint_of(req) is .Some(.Mcp) && http.WorkerLane.in_flight() < workers
+        let all_wait = available.with({ count => count.load(.Relaxed) }) == 0
+        let for_worker = !is_small(req) || (endpoint_of(req) is .Some(.Mcp) && !all_wait)
         let answer: Option<http.Response> = if for_worker { .None } else { respond_from_memory(meta, req) }
         let .Some(response) = answer else {
             return http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
