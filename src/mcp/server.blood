@@ -5,11 +5,14 @@ namespace api.mcp
 
 /// How long clients may keep the list of tools, which only changes with a deployment.
 priv const CATALOG_TTL_MS: u64 = 300_000
+/// A longer batch would let one request ask for any amount of work.
+priv const BATCH_LIMIT: u64 = 100
+
+/// What answering an MCP client takes.
+pub bundle Backend = { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock }
 
 /// The answer to any request on the endpoint.
-pub fn respond(req: http.Request) -> http.Response
-    needs { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock }
-{
+pub fn respond(req: http.Request) -> http.Response needs { Backend } {
     let origin = Origin.of(req.header("origin"))
     let response = match origin {
         .Malformed => refuse(403, SERVER_ERROR, "Invalid Origin header"),
@@ -54,39 +57,40 @@ priv fn event_stream(messages: Vec<str>) -> http.Response {
         .with_header("x-accel-buffering", "no")
 }
 
-priv fn post(req: http.Request) -> http.Response
-    needs { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock }
-{
+priv fn post(req: http.Request) -> http.Response needs { Backend } {
     if !is_json(req.header("content-type") ?? "") {
         return refuse(415, SERVER_ERROR, "Unsupported Media Type: Content-Type must be application/json")
     }
     let body = std.json.Value.parse_bytes(req.body_bytes()) catch {
         std.json.Bad { .. } => return refuse(400, PARSE_ERROR, "Parse error: Invalid JSON"),
     }
-    let headers = Headers.of(req)
+    let headers = headers_of(req)
     if body is .List { items } {
+        if items.len() > BATCH_LIMIT {
+            return refuse(400, INVALID_REQUEST, "Bad Request: JSON-RPC batch exceeds the maximum of $BATCH_LIMIT messages")
+        }
         if items.len() == 0 { return refuse(400, INVALID_REQUEST, "Bad Request: empty JSON-RPC batch") }
         let messages: Vec<Message> = []
         for i in 0..items.len() {
-            messages.push(Message.parse(items[i]) catch {
+            messages.push(parse_message(items[i]) catch {
                 NotAMessage { .. } => return refuse(400, INVALID_REQUEST, "Bad Request: JSON-RPC batch contains an invalid message"),
             })
         }
         return answer_batch(req, headers, messages)
     }
-    let message = Message.parse(body) catch {
+    let message = parse_message(body) catch {
         NotAMessage { id } => return failed(400, id, Failure {
             code: INVALID_REQUEST,
             message: "Bad Request: the request body is not a valid JSON-RPC message",
         }),
     }
     match message {
-        .Request { id, call } => match (try call.is_modern(headers)) {
+        .Request { id, call } => match (try is_modern(call, headers)) {
             .Ok(true) => answer_modern(id, call),
             .Ok(false) => answer_legacy(req, headers, [message]),
             .Err(failure) => failed(400, id, failure.clone()),
         },
-        .Notification { .. } => if headers.modern() { http.Response.empty(202) } else { answer_legacy(req, headers, [message]) },
+        .Notification { .. } => if names_modern(headers) { http.Response.empty(202) } else { answer_legacy(req, headers, [message]) },
         .Answer => answer_legacy(req, headers, [message]),
     }
 }
@@ -99,12 +103,10 @@ priv fn is_json(content_type: str) -> bool {
 
 // Revisions with a handshake
 
-priv fn answer_batch(req: http.Request, headers: Headers, messages: Vec<Message>) -> http.Response
-    needs { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock }
-{
+priv fn answer_batch(req: http.Request, headers: Headers, messages: Vec<Message>) -> http.Response needs { Backend } {
     for message in messages {
         let .Request { call, .. } = message else { continue }
-        if headers.modern() || call.names_version() {
+        if names_modern(headers) || names_version(call) {
             return refuse(400, INVALID_REQUEST, "Bad Request: JSON-RPC batches may not contain requests for protocol revision $MODERN_VERSION or later")
         }
         if call.method == "initialize" && messages.len() > 1 {
@@ -115,9 +117,7 @@ priv fn answer_batch(req: http.Request, headers: Headers, messages: Vec<Message>
 }
 
 /// Answers every request among `messages`, each in its own event.
-priv fn answer_legacy(req: http.Request, headers: Headers, messages: Vec<Message>) -> http.Response
-    needs { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock }
-{
+priv fn answer_legacy(req: http.Request, headers: Headers, messages: Vec<Message>) -> http.Response needs { Backend } {
     let accepted = std.text.lower(req.header("accept") ?? "")
     if !std.text.contains(accepted, "application/json") || !std.text.contains(accepted, "text/event-stream") {
         return refuse(406, SERVER_ERROR, "Not Acceptable: Client must accept both application/json and text/event-stream")
@@ -138,14 +138,12 @@ priv fn is_legacy(version: str) -> bool {
     false
 }
 
-priv fn legacy_result(call: Call) -> std.json.Value
-    needs { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock } fails { Failure }
-{
+priv fn legacy_result(call: Call) -> std.json.Value needs { Backend } fails { Failure } {
     match call.method {
         "initialize" => initialize(call)?,
-        "ping" => std.json.object().finish(),
-        "tools/list" => nested("tools", tool_definitions()),
-        "tools/call" => call_tool(call)?.into_result().finish(),
+        "ping" => value_of(Nothing {}),
+        "tools/list" => value_of(ToolList { tools: tool_definitions() }),
+        "tools/call" => value_of(call_tool(call)?),
         _ => fail unknown_method(),
     }
 }
@@ -153,95 +151,129 @@ priv fn legacy_result(call: Call) -> std.json.Value
 priv fn unknown_method() -> Failure { Failure { code: METHOD_NOT_FOUND, message: "Method not found" } }
 
 priv fn initialize(call: Call) -> std.json.Value fails { Failure } {
-    let version = call.param("protocolVersion")
+    let version = parameter(call, "protocolVersion")
     let .Some(wanted) = as_text(version) else { fail wrong_type("initialize", "protocolVersion", "string", version) }
-    for parameter in ["capabilities", "clientInfo"] {
-        let given = call.param(parameter)
-        if type_name(given) != "object" { fail wrong_type("initialize", parameter, "object", given) }
+    for key in ["capabilities", "clientInfo"] {
+        let given = parameter(call, key)
+        if type_name(given) != "object" { fail wrong_type("initialize", key, "object", given) }
     }
-    let result = std.json.object()
-    result.push("protocolVersion", text(if is_legacy(wanted) { wanted } else { LEGACY_VERSIONS[0] }))
-    result.push("capabilities", capabilities())
-    result.push("serverInfo", server_info())
-    result.finish()
+    value_of(Handshake { protocol_version: if is_legacy(wanted) { wanted } else { LEGACY_VERSIONS[0] } })
+}
+
+@derive(Copy, std.Json)
+priv struct Nothing {}
+
+@derive(std.Json)
+priv struct ToolList {
+    tools: Vec<ToolDefinition>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Handshake {
+    protocol_version: str,
+    capabilities: Capabilities = Capabilities {},
+    server_info: ServerInfo = ServerInfo {},
+}
+
+@derive(Copy, std.Json)
+priv struct Capabilities {
+    tools: ToolsCapability = ToolsCapability {},
 }
 
 /// The tools are fixed when the server is built. A client told otherwise would hold a stream open to hear
 /// of changes.
-priv fn capabilities() -> std.json.Value { nested("tools", nested("listChanged", .Bool { value: false })) }
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ToolsCapability {
+    list_changed: bool = false,
+}
 
-priv fn server_info() -> std.json.Value {
-    let info = std.json.object()
-    info.push("name", text("thanaen-api"))
-    info.push("version", text("1.0.0"))
-    info.finish()
+@derive(std.Json)
+priv struct ServerInfo {
+    name: str = "thanaen-api",
+    version: str = "1.0.0",
 }
 
 // Revision 2026-07-28
 
-priv fn answer_modern(id: std.json.Value, call: Call) -> http.Response
-    needs { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock }
-{
+priv fn answer_modern(id: std.json.Value, call: Call) -> http.Response needs { Backend } {
     if call.method == "subscriptions/listen" { return end_subscription(id, call) }
     let outcome = try modern_result(call)
     let status: u16 = if outcome is .Err(failure) && failure.code == METHOD_NOT_FOUND { 404 } else { 200 }
     json(status, answer_message(id, outcome))
 }
 
-priv fn modern_result(call: Call) -> std.json.Value
-    needs { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock } fails { Failure }
-{
+priv fn modern_result(call: Call) -> std.json.Value needs { Backend } fails { Failure } {
     match call.method {
-        "server/discover" => {
-            let result = std.json.object()
-            result.push("supportedVersions", value_of([MODERN_VERSION.clone()].to_vec()))
-            result.push("capabilities", capabilities())
-            complete(move result, true)
+        "server/discover" => value_of(Completed {
+            supported_versions: [MODERN_VERSION],
+            capabilities: .Some(Capabilities {}),
+            ttl_ms: .Some(CATALOG_TTL_MS),
+            cache_scope: "public",
+        }),
+        "tools/list" => value_of(Completed {
+            tools: tool_definitions(),
+            ttl_ms: .Some(CATALOG_TTL_MS),
+            cache_scope: "public",
+        }),
+        "tools/call" => {
+            let answer = call_tool(call)?
+            value_of(Completed { content: answer.content, is_error: answer.is_error })
         },
-        "tools/list" => {
-            let result = std.json.object()
-            result.push("tools", tool_definitions())
-            complete(move result, true)
-        },
-        "tools/call" => complete(call_tool(call)?.into_result(), false),
         _ => fail unknown_method(),
     }
 }
 
-/// Ends `result` with what this revision adds to every one.
-priv fn complete(move result: std.json.ObjectBuilder, cacheable: bool) -> std.json.Value {
-    result.push("resultType", text("complete"))
-    if cacheable {
-        result.push("ttlMs", std.json.Value.from_u64(CATALOG_TTL_MS))
-        result.push("cacheScope", text("public"))
-    }
-    result.push("_meta", nested("io.modelcontextprotocol/serverInfo", server_info()))
-    result.finish()
+/// A result in this revision. Each method fills in its own part.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Completed {
+    @std.Json(omit_empty) supported_versions: Vec<str> = [],
+    @std.Json(omit_empty) capabilities: Option<Capabilities> = .None,
+    @std.Json(omit_empty) tools: Vec<ToolDefinition> = [],
+    @std.Json(omit_empty) content: Vec<TextPart> = [],
+    @std.Json(omit_empty) is_error: Option<bool> = .None,
+    result_type: str = "complete",
+    @std.Json(omit_empty) ttl_ms: Option<u64> = .None,
+    @std.Json(omit_empty) cache_scope: str = "",
+    @std.Json(rename: "_meta") meta: ResultMeta = ResultMeta {},
+}
+
+@derive(std.Json)
+priv struct ResultMeta {
+    @std.Json(rename: "io.modelcontextprotocol/subscriptionId", omit_empty) subscription_id: Option<std.json.Value> = .None,
+    @std.Json(rename: "io.modelcontextprotocol/serverInfo") server_info: ServerInfo = ServerInfo {},
 }
 
 /// Accepts a subscription and completes it at once. There is nothing to notify, and a stream left open would
 /// last until the platform cuts it.
 priv fn end_subscription(id: std.json.Value, call: Call) -> http.Response {
-    if type_name(call.param("notifications")) != "object" {
+    if type_name(parameter(call, "notifications")) != "object" {
         return failed(200, id, Failure {
             code: INVALID_PARAMS,
             message: "Invalid params: 'notifications' is required and must be a valid SubscriptionFilter",
         })
     }
-    let subscription = nested("io.modelcontextprotocol/subscriptionId", id)
-    let params = std.json.object()
-    params.push("notifications", std.json.object().finish())
-    params.push("_meta", subscription)
-    let acknowledged = std.json.object()
-    acknowledged.push("jsonrpc", text("2.0"))
-    acknowledged.push("method", text("notifications/subscriptions/acknowledged"))
-    acknowledged.push("params", params.finish())
+    let accepted = Acknowledged { params: AcknowledgedParams { meta: SubscriptionMeta { subscription_id: id.clone() } } }
+    let ended = Completed { meta: ResultMeta { subscription_id: .Some(id.clone()) } }
+    event_stream([std.json.encode(accepted), answer_message(id, Result.Ok(value_of(ended)))])
+}
 
-    let meta = std.json.object()
-    meta.push("io.modelcontextprotocol/subscriptionId", id)
-    meta.push("io.modelcontextprotocol/serverInfo", server_info())
-    let result = std.json.object()
-    result.push("resultType", text("complete"))
-    result.push("_meta", meta.finish())
-    event_stream([acknowledged.finish().encode(), answer_message(id, Result.Ok(result.finish()))])
+@derive(std.Json)
+priv struct Acknowledged {
+    jsonrpc: str = "2.0",
+    method: str = "notifications/subscriptions/acknowledged",
+    params: AcknowledgedParams,
+}
+
+@derive(std.Json)
+priv struct AcknowledgedParams {
+    notifications: Nothing = Nothing {},
+    @std.Json(rename: "_meta") meta: SubscriptionMeta,
+}
+
+@derive(std.Json)
+priv struct SubscriptionMeta {
+    @std.Json(rename: "io.modelcontextprotocol/subscriptionId") subscription_id: std.json.Value,
 }

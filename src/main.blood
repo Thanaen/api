@@ -35,17 +35,13 @@ priv fn run()
         std.sys.IoError { kind, .. } => fail Stopped { reason: "could not watch for signals: $kind" },
     }
     defer { let _ = try std.sys.Signals.close(move signals) }
-    let transport = http.ClientReactorConfig {
-        allow_http: settings.local_services,
-        allow_private_ips: settings.local_services,
-    }
     try {
-        provide { http.HostLookup.Cached(HOST_TTL_NS), http.Client.Reactor(transport), http.Client.Redirects(http.RedirectConfig {}) } {
+        provide { http.HostLookup.Cached(HOST_TTL_NS), http.Client.Reactor(settings.transport()) } {
             with_telemetry(settings, signals)?
         }
     } catch {
         std.sys.IoError { kind, .. } => fail Stopped { reason: "could not set up the HTTP client: $kind" },
-        Stopped { reason } => fail Stopped { reason },
+        _ => ?,
     }
 }
 
@@ -86,6 +82,7 @@ priv fn with_store(settings: Settings, signals: std.sys.SignalWatcher)
         let writer = fork { perform_writes(db, writes) }
         let ended: Result<(), Stopped> = provide { Store.Neon(db, writes) } { try serve(settings.port, signals) }
         writes.close()
+        drop_pending(writes)
         writer.join_ok()
         ended
     }

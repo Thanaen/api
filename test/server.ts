@@ -10,7 +10,7 @@ export async function serverUrl(): Promise<string> {
 
 /** Starts the built executable with `env` and no other setting. It stops after the tests of the file. */
 export async function startServer(env: Record<string, string> = {}) {
-  const server = Bun.spawn([process.env.API_BINARY ?? "dist/server"], {
+  const server = Bun.spawn(["dist/server"], {
     env: { PORT: "0", ...env },
     stdout: "ignore",
     stderr: "pipe",

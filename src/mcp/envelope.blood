@@ -13,13 +13,13 @@ priv const CLIENT_KEY: str = "io.modelcontextprotocol/clientInfo"
 priv const CAPABILITIES_KEY: str = "io.modelcontextprotocol/clientCapabilities"
 
 /// The headers that MCP defines for a request.
-pub struct Headers {
+priv struct Headers {
     version: Option<str>,
     method: Option<str>,
     name: Option<str>,
 }
 
-pub fn Headers.of(req: http.Request) -> Headers {
+priv fn headers_of(req: http.Request) -> Headers {
     Headers {
         version: req.header("mcp-protocol-version"),
         method: req.header("mcp-method"),
@@ -28,27 +28,27 @@ pub fn Headers.of(req: http.Request) -> Headers {
 }
 
 /// Whether the version header names a revision without a handshake. Revisions are dates.
-pub fn Headers.modern(headers: Headers) -> bool {
+priv fn names_modern(headers: Headers) -> bool {
     let .Some(version) = headers.version else { return false }
     version >= MODERN_VERSION
 }
 
 /// Whether the body of `call` names its revision.
-pub fn Call.names_version(call: Call) -> bool {
-    let .Some(meta) = call.param("_meta") else { return false }
+priv fn names_version(call: Call) -> bool {
+    let .Some(meta) = parameter(call, "_meta") else { return false }
     member(meta, VERSION_KEY) is .Some(_)
 }
 
 /// Whether `call` follows a revision without a handshake. Fails when it claims to but breaks its rules.
-pub fn Call.is_modern(call: Call, headers: Headers) -> bool fails { Failure } {
-    if !call.names_version() {
-        if !headers.modern() { return false }
+priv fn is_modern(call: Call, headers: Headers) -> bool fails { Failure } {
+    if !names_version(call) {
+        if !names_modern(headers) { return false }
         if call.method == "initialize" {
             fail mismatch(headers.version, "an initialize request (legacy handshake) was sent with a modern MCP-Protocol-Version header")
         }
         fail missing_envelope(call, headers.version ?? "")
     }
-    let version = check_envelope(call.param("_meta") ?? .Null)?
+    let version = check_envelope(parameter(call, "_meta") ?? .Null)?
     match headers.version {
         .None => fail mismatch(.None, "the body envelope names protocol version $version but the required MCP-Protocol-Version header is absent"),
         .Some(named) => if named != version {
@@ -69,11 +69,11 @@ pub fn Call.is_modern(call: Call, headers: Headers) -> bool fails { Failure } {
 /// Checks that the header of a tool call names the same tool as its body.
 priv fn check_name(call: Call, header: Option<str>) fails { Failure } {
     if call.method != "tools/call" { return }
-    let .Some(name) = as_text(call.param("name")) else { return }
-    let body = "the body carries params.name=${text(name).encode()}"
+    let .Some(name) = as_text(parameter(call, "name")) else { return }
+    let body = "the body carries params.name=${std.json.encode(name)}"
     let .Some(named) = header else { fail mismatch(.None, "$body but the required Mcp-Name header is absent") }
     if decoded_header(named) != name {
-        fail mismatch(header, "$body but the Mcp-Name header names ${text(named).encode()}")
+        fail mismatch(header, "$body but the Mcp-Name header names ${std.json.encode(named)}")
     }
 }
 
@@ -108,60 +108,74 @@ priv fn check_envelope(meta: std.json.Value) -> str fails { Failure } {
     named
 }
 
-priv fn wrong_input(expected: str, given: Option<std.json.Value>) -> str {
-    "Invalid input: expected $expected, received ${type_name(given)}"
+/// The `data` of a failure that is about the envelope.
+@derive(std.Json)
+priv struct AboutEnvelope<T> {
+    envelope: T,
+}
+
+@derive(std.Json)
+priv struct EnvelopeProblem {
+    key: str,
+    problem: str,
 }
 
 priv fn bad_envelope(key: str, problem: str) -> Failure {
-    let details = std.json.object()
-    details.push("key", text(key))
-    details.push("problem", text(problem))
     Failure {
         code: INVALID_PARAMS,
         message: "Invalid _meta envelope for protocol revision $MODERN_VERSION: $key: $problem",
-        data: .Some(nested("envelope", details.finish())),
+        data: .Some(value_of(AboutEnvelope { envelope: EnvelopeProblem { key: key.clone(), problem: problem.clone() } })),
     }
+}
+
+@derive(std.Json)
+priv struct MissingKeys {
+    missing: Vec<str>,
 }
 
 priv fn missing_envelope(call: Call, version: str) -> Failure {
     let missing: Vec<str> = []
-    match call.param("_meta") {
-        .Some(meta) => if meta.is_object() {
-            for key in [VERSION_KEY, CAPABILITIES_KEY] { if member(meta, key) is .None { missing.push(key.clone()) } }
-        },
-        .None => {},
+    if parameter(call, "_meta") is .Some(meta) && meta.is_object() {
+        for key in [VERSION_KEY, CAPABILITIES_KEY] { if member(meta, key) is .None { missing.push(key.clone()) } }
     }
     if missing.is_empty() { missing.push("_meta") }
-    let details = std.json.object()
-    details.push("missing", value_of(missing))
     Failure {
         code: INVALID_PARAMS,
         message: "Invalid params: the MCP-Protocol-Version header names protocol revision $version, but the request is missing the required per-request envelope key(s): ${std.text.join(missing, ", ")}",
-        data: .Some(nested("envelope", details.finish())),
+        data: .Some(value_of(AboutEnvelope { envelope: MissingKeys { missing } })),
     }
+}
+
+@derive(std.Json)
+priv struct HeaderMismatch {
+    mismatch: Disagreement,
+}
+
+@derive(std.Json)
+priv struct Disagreement {
+    header: str,
+    body: str,
 }
 
 priv fn mismatch(header: Option<str>, body: str) -> Failure {
-    let details = std.json.object()
-    details.push("header", text(header ?? "(missing)"))
-    details.push("body", text(body))
+    let disagreement = Disagreement { header: header.clone() ?? "(missing)", body: body.clone() }
     Failure {
         code: HEADER_MISMATCH,
         message: "Bad Request: the request headers and body disagree: $body",
-        data: .Some(nested("mismatch", details.finish())),
+        data: .Some(value_of(HeaderMismatch { mismatch: disagreement })),
     }
 }
 
-priv fn unsupported_version(version: str) -> Failure {
-    let details = std.json.object()
-    details.push("supported", value_of([MODERN_VERSION.clone()].to_vec()))
-    details.push("requested", text(version))
-    Failure { code: UNSUPPORTED_VERSION, message: "Unsupported protocol version: $version", data: .Some(details.finish()) }
+@derive(std.Json)
+priv struct SupportedVersions {
+    supported: Vec<str>,
+    requested: str,
 }
 
-/// `{ key: value }`.
-priv fn nested(key: str, value: std.json.Value) -> std.json.Value {
-    let outer = std.json.object()
-    outer.push(key, value)
-    outer.finish()
+priv fn unsupported_version(version: str) -> Failure {
+    Failure {
+        code: UNSUPPORTED_VERSION,
+        message: "Unsupported protocol version: $version",
+        data: .Some(value_of(SupportedVersions { supported: [MODERN_VERSION], requested: version.clone() })),
+    }
 }

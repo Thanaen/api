@@ -20,10 +20,7 @@ priv fn modern(method: str, params: str = "") -> http.TestReq {
 }
 
 test "a client that starts with a handshake gets the revision it asks for, else the newest" {
-    provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
-        api.Paniers.Live, api.Cinema.Live, api.Exchange.Api(.Buffer)
-    } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
         let server = http.TestServer.new()?
         for (asked, given) in [("2024-11-05", "2024-11-05"), ("1999-01-01", "2025-11-25")] {
             let params = "{\"protocolVersion\":\"$asked\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}"
@@ -36,10 +33,7 @@ test "a client that starts with a handshake gets the revision it asks for, else 
 }
 
 test "each request of a batch is answered in its own event" {
-    provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
-        api.Paniers.Live, api.Cinema.Live, api.Exchange.Api(.Buffer)
-    } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
         let server = http.TestServer.new()?
         let ping = "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"ping\"}"
         let notification = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
@@ -47,14 +41,13 @@ test "each request of a batch is answered in its own event" {
         assert server.call(legacy("[$ping,$notification,$ping]")).body_text()? == "$answer$answer"
         assert server.call(legacy(notification)).status == 202
         assert server.call(legacy("[]")).status == 400
+        let pings = [ping.clone() for _ in 0..101]
+        assert server.call(legacy("[${std.text.join(pings, ",")}]")).status == 400
     }
 }
 
 test "revision 2026-07-28 answers in plain JSON, without a handshake" {
-    provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
-        api.Paniers.Live, api.Cinema.Live, api.Exchange.Api(.Buffer)
-    } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
         let server = http.TestServer.new()?
         let response = server.call(modern("tools/list"))
         assert response.status == 200
@@ -68,10 +61,7 @@ test "revision 2026-07-28 answers in plain JSON, without a handshake" {
 }
 
 test "headers that disagree with the body are refused" {
-    provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
-        api.Paniers.Live, api.Cinema.Live, api.Exchange.Api(.Buffer)
-    } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
         let server = http.TestServer.new()?
         let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{$META}}"
         for (version, method) in [("2025-11-25", "tools/list"), ("2026-07-28", "tools/call")] {
@@ -84,10 +74,7 @@ test "headers that disagree with the body are refused" {
 }
 
 test "a subscription ends at once with a completion" {
-    provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
-        api.Paniers.Live, api.Cinema.Live, api.Exchange.Api(.Buffer)
-    } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
         let server = http.TestServer.new()?
         let response = server.call(modern("subscriptions/listen", "\"notifications\":{\"toolsListChanged\":true},"))
         assert response.status == 200
@@ -98,10 +85,7 @@ test "a subscription ends at once with a completion" {
 }
 
 test "a tool explains a wrong argument, a missing entry and an upstream failure to the model" {
-    provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
-        api.Paniers.Live, api.Cinema.Live, api.Exchange.Api(.Buffer)
-    } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
         let server = http.TestServer.new()?
         let wrong = server.call(tool_call("get_panier_detail", "{\"id\":\"1\"}")).body_text()?
         assert std.text.contains(wrong, "id: Invalid input: expected number, received string")
@@ -113,10 +97,7 @@ test "a tool explains a wrong argument, a missing entry and an upstream failure 
 }
 
 test "only trusted websites may call from a browser" {
-    provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
-        api.Paniers.Live, api.Cinema.Live, api.Exchange.Api(.Buffer)
-    } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
         let server = http.TestServer.new()?
         let trusted = server.call(http.TestReq.options("/mcp/").header("origin", "https://thanaen.dev"))
         assert trusted.status == 204
@@ -131,10 +112,7 @@ test "only trusted websites may call from a browser" {
 }
 
 test "there are no sessions to open or to end" {
-    provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
-        api.Paniers.Live, api.Cinema.Live, api.Exchange.Api(.Buffer)
-    } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), api.Offline } {
         let server = http.TestServer.new()?
         for request in [http.TestReq.get("/mcp/"), http.TestReq.delete("/mcp/")] {
             let response = server.call(request)

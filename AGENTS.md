@@ -6,10 +6,10 @@ For the TypeScript that is left (end-to-end tests and `packages/api-client`), us
 
 ## Testing
 
-- `bun run test:unit`: the Blood tests, all offline. They sit beside the code in `*_tests.blood`.
+- `bun run test:unit`: the Blood tests, beside the code in `*_tests.blood`. They are offline, except that with `DATABASE_URL` set, one of them empties the `cache` table of that database.
 - `bun run test:server`: starts `dist/server`, so run `bun run build` first. With `API_URL`, `test/app.test.ts` and `test/mcp.test.ts` run against that server instead. CI uses it to test the container.
 - `bun run test:integration`: scrapes the live sites, so a failure can come from a site rather than from your change.
-- `bun run test:db`: needs `DATABASE_URL` and empties the `cache` table of that database. Plain `blood test` includes it when `DATABASE_URL` is set.
+- `bun run test:db`: runs that one test alone.
 
 After editing Blood code, run `bun run check`. After editing TypeScript, run `bun run lint`: it is type-aware and is the root project's type check. The TypeScript LSP is enabled in `.claude/settings.json`; use it to find definitions and usages of a TypeScript symbol.
 
@@ -26,8 +26,8 @@ This is a public API consumed by external clients. When adding or modifying endp
 `packages/api-client/` publishes `@thanaen/api-client` on npm. Mirror any change to the public API surface in the client in the same PR, so the published types keep matching the API:
 
 - Add / remove / rename an endpoint → update `packages/api-client/src/client.ts`
-- Change a request or response schema → update the corresponding interface in `packages/api-client/src/types.ts` (these are hand-written plain TS interfaces, kept in shape-parity with `src/*/model.blood`)
-- Change an error shape or status code → update `packages/api-client/src/errors.ts` and the error-handling branch in `client.ts`
+- Change a request or response schema → update the corresponding interface in `packages/api-client/src/types.ts` (these are hand-written plain TS interfaces, kept in shape-parity with `src/*/model.blood`, and `Timestamped` in `src/json.blood`)
+- Change an error shape or status code (`src/routes.blood`) → update `packages/api-client/src/errors.ts` and the error-handling branch in `client.ts`
 - Add / update a test in `packages/api-client/test/` covering the change
 
 Versioning rules for `packages/api-client/package.json`:

@@ -2,6 +2,9 @@ namespace api
 
 priv const LISTING_PATH: str = "/5-les-paniers-de-saison"
 
+/// The whole API, given an HTTP client.
+pub bundle Offline = { std.sys.Clock.Test, Store.None, Telemetry.None, Paniers.Live, Cinema.Live, Exchange.Api }
+
 /// The upstream sites as the fixtures have them.
 priv fn upstream_works() needs { http.ClientStubCtrl, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     http.ClientStubCtrl.on_get(LISTING_PATH, 200, std.sys.Fs.read_text("test/fixtures/listing.html")?)
@@ -23,10 +26,7 @@ priv fn upstream_works() needs { http.ClientStubCtrl, std.sys.Fs } fails { std.s
 }
 
 test "lists and details answer with and without a trailing slash" {
-    provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.None,
-        Paniers.Live, Cinema.Live, Exchange.Api(.Buffer)
-    } {
+    provide { std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), Offline } {
         upstream_works()?
         let server = http.TestServer.new()?
         for path in [
@@ -46,10 +46,7 @@ test "lists and details answer with and without a trailing slash" {
 }
 
 test "what isn't listed is not found, and what isn't a number is invalid" {
-    provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.None,
-        Paniers.Live, Cinema.Live, Exchange.Api(.Buffer)
-    } {
+    provide { std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), Offline } {
         upstream_works()?
         let server = http.TestServer.new()?
         for path in ["/paniersdeladour/paniers/999", "/paniersdeladour/paniers/1.5", "/paniersdeladour/paniers/-3"] {
@@ -68,10 +65,7 @@ test "what isn't listed is not found, and what isn't a number is invalid" {
 }
 
 test "an upstream failure is a bad gateway that nobody caches" {
-    provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.None, Paniers.Live,
-        Cinema.Live, Exchange.Api(.Buffer)
-    } {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), Offline } {
         let server = http.TestServer.new()?
         for path in ["/paniersdeladour/paniers", "/paniersdeladour/paniers/3", "/moncine/movies", "/moncine/movies/1"] {
             let response = server.get(path)
@@ -87,7 +81,7 @@ test "every request is recorded with the status sent" {
     defer events.release()
     provide {
         http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.Queued(events),
-        Paniers.Live, Cinema.Live, Exchange.Api(.Buffer)
+        Paniers.Live, Cinema.Live, Exchange.Api
     } {
         let server = http.TestServer.new()?
         let cases: Vec<(str, u16)> = [("/", 302), ("/mcp/", 405), ("/nope", 404)]

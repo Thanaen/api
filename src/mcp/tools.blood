@@ -76,59 +76,47 @@ priv fn Tool.definition(tool: Tool) -> ToolDefinition {
     }
 }
 
-priv fn tool_definitions() -> std.json.Value {
-    let definitions: Vec<ToolDefinition> = [tool.definition() for tool in TOOLS]
-    value_of(definitions)
-}
-
-/// `data` as a JSON value.
-priv fn value_of<T: std.Json>(data: T) -> std.json.Value {
-    // Encoded data is always valid JSON.
-    std.json.Value.parse(std.json.encode(data)) ?? .Null
-}
+priv fn tool_definitions() -> Vec<ToolDefinition> { [tool.definition() for tool in TOOLS] }
 
 /// What a tool answers: text for the model.
-pub struct ToolAnswer {
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ToolAnswer {
+    content: Vec<TextPart>,
+    @std.Json(omit_empty) is_error: Option<bool> = .None,
+}
+
+@derive(std.Json)
+priv struct TextPart {
+    @std.Json(rename: "type") kind: str = "text",
     text: str,
-    is_error: bool,
 }
 
-priv fn ToolAnswer.refusal(text: str) -> ToolAnswer { ToolAnswer { text: text.clone(), is_error: true } }
+priv fn answered(text: str) -> ToolAnswer { ToolAnswer { content: [TextPart { text: text.clone() }] } }
 
-pub fn ToolAnswer.into_result(answer: ToolAnswer) -> std.json.ObjectBuilder {
-    let part = std.json.object()
-    part.push("type", text("text"))
-    part.push("text", text(answer.text))
-    let content: Vec<std.json.Value> = [part.finish()]
-    let result = std.json.object()
-    result.push("content", value_of(content))
-    if answer.is_error { result.push("isError", .Bool { value: true }) }
-    result
+priv fn refused(text: str) -> ToolAnswer {
+    ToolAnswer { content: [TextPart { text: text.clone() }], is_error: .Some(true) }
 }
 
-priv fn call_tool(call: Call) -> ToolAnswer
-    needs { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock } fails { Failure }
-{
-    let name = call.param("name")
+priv fn call_tool(call: Call) -> ToolAnswer needs { Backend } fails { Failure } {
+    let name = parameter(call, "name")
     let .Some(wanted) = as_text(name) else { fail wrong_type("tools/call", "name", "string", name) }
-    let arguments = call.param("arguments")
+    let arguments = parameter(call, "arguments")
     if arguments is .Some(given) && !given.is_object() { fail wrong_type("tools/call", "arguments", "record", arguments) }
     let .Some(tool) = tool_named(wanted) else {
         fail Failure { code: INVALID_PARAMS, message: "Tool $wanted not found" }
     }
     let id: Option<std.json.Value> = match arguments { .Some(given) => member(given, "id"), .None => .None }
     if tool.argument() is .Some(expected) && type_name(id) != expected.kind {
-        return ToolAnswer.refusal(
-            "Input validation error: Invalid arguments for tool $wanted: id: Invalid input: expected ${expected.kind}, received ${type_name(id)}"
+        return refused(
+            "Input validation error: Invalid arguments for tool $wanted: id: ${wrong_input(expected.kind, id)}"
         )
     }
     run_tool(tool, id)
 }
 
 /// Runs `tool`, whose `id` has the right type.
-priv fn run_tool(tool: Tool, id: Option<std.json.Value>) -> ToolAnswer
-    needs { api.Paniers, api.Cinema, api.Telemetry, std.sys.Clock }
-{
+priv fn run_tool(tool: Tool, id: Option<std.json.Value>) -> ToolAnswer needs { Backend } {
     let timer = std.time.Timer.start()
     let lookup = match tool {
         .ListPaniers => listed(try api.Paniers.list()),
@@ -145,12 +133,12 @@ priv fn run_tool(tool: Tool, id: Option<std.json.Value>) -> ToolAnswer
     }
     api.Telemetry.record("mcp_tool_call", usage, api.MCP_CLIENT)
     match lookup {
-        .Found(json) => ToolAnswer { text: json, is_error: false },
-        .Missing(message) => ToolAnswer.refusal(message),
+        .Found(json) => answered(json),
+        .Missing(message) => refused(message),
         .Failed(reason) => {
             let context = api.ExceptionContext { tool: tool.name(), resource_id: match id { .Some(given) => given.encode(), .None => "" } }
             api.Telemetry.record_exception("Unavailable", reason, move context, api.MCP_CLIENT)
-            ToolAnswer.refusal("Failed to fetch upstream data")
+            refused("Failed to fetch upstream data")
         },
     }
 }
@@ -188,10 +176,6 @@ priv fn find_panier(id: Option<std.json.Value>) -> Option<api.Cached<api.paniers
     api.Paniers.find(number.to_u64())?
 }
 
-priv fn as_text(value: Option<std.json.Value>) -> Option<str> {
-    match value { .Some(given) => given.as_str(), .None => .None }
-}
-
 priv fn tool_named(name: str) -> Option<Tool> {
     for tool in TOOLS { if tool.name() == name { return .Some(tool) } }
     .None
@@ -200,7 +184,7 @@ priv fn tool_named(name: str) -> Option<Tool> {
 priv fn wrong_type(method: str, parameter: str, expected: str, given: Option<std.json.Value>) -> Failure {
     Failure {
         code: INVALID_PARAMS,
-        message: "Invalid $method request: params.$parameter: Invalid input: expected $expected, received ${type_name(given)}",
+        message: "Invalid $method request: params.$parameter: ${wrong_input(expected, given)}",
     }
 }
 

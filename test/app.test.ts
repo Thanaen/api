@@ -20,6 +20,14 @@ describe("app", () => {
     expect(await response.text()).toBe("");
   });
 
+  test("accepts as many headers as a browser and proxies can send", async () => {
+    const headers = Object.fromEntries(
+      Array.from({ length: 100 }, (_, i) => [`x-header-${i}`, "v".repeat(100)]),
+    );
+    const response = await request("/openapi/json", { headers });
+    expect(response.status).toBe(200);
+  });
+
   test("answers unknown routes with the NOT_FOUND text body", async () => {
     const response = await request("/nope");
     expect(response.status).toBe(404);

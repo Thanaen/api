@@ -82,9 +82,9 @@ To change the environments or the Sensitive option, open the database under _Sto
 
 ### Migrations
 
-Migrations are the SQL files of `migrations/`. `bun run db:migrate` applies the ones that the database has no record of, in the order of their names, each in one transaction.
+Migrations are the SQL files of `migrations/`. `bun run db:migrate` applies the missing ones in the order of their names, all in one transaction. It counts the files already applied, so never remove one, and never add one that sorts before another.
 
-To change the schema, add a file with the next number, such as `0002_add_source.sql`. Put `--> statement-breakpoint` between two statements, because Neon runs one statement per query. Never edit a file that was applied: the record holds the hash of its content, so an edited file counts as a new one.
+To change the schema, add a file with the next number, such as `0002_add_source.sql`. Put `--> statement-breakpoint` between two statements, because Neon runs one statement per query.
 
 The records are in `drizzle.__drizzle_migrations`, the table of the tool that applied the first files.
 
@@ -132,4 +132,4 @@ Vercel prunes their deployment.
 | `bun run test:db`          | The database cache. Empties the `cache` table                        | `DATABASE_URL`  |
 | `bun run test:integration` | Live scraping, and whether responses match the OpenAPI document      | Network access  |
 
-`bun run check` type-checks and lints the Blood code. Without `DATABASE_URL`, the database test does nothing.
+`bun run check` type-checks and lints the Blood code. The database test does nothing without `DATABASE_URL`. With it, `test:unit` runs it too.

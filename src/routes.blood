@@ -33,12 +33,11 @@ priv fn Endpoint.blocks(endpoint: Endpoint) -> bool {
     }
 }
 
-/// Registers every address, with `blocking` as the body plan of the ones that can wait.
-priv fn add_routes(mut b: http.RouterBuilder, blocking: http.BodyPlan) fails { http.RouteConflict } {
+priv fn add_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     for id in 0..ROUTES.len() {
         let (pattern, endpoint) = ROUTES[id]
         let method: http.Method = if endpoint is .Mcp { .Post } else { .Get }
-        b.add_with_plan(method, pattern, id.to_u32(), if endpoint.blocks() { blocking } else { .Discard })?
+        b.add_with_plan(method, pattern, id.to_u32(), if endpoint.blocks() { .Worker } else { .Discard })?
     }
 }
 

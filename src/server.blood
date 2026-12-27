@@ -2,21 +2,24 @@
 namespace api
 
 /// Requests that may wait for upstream sites or for the database at once.
-priv const WORKERS: u64 = 64
+priv const WORKERS: u64 = 128
 /// Requests queued for a worker or with one. The server answers 503 to the others.
 priv const MAX_IN_FLIGHT: u64 = 4_096
 /// An uncached request can chain two upstream fetches of up to 10 seconds each.
 priv const IDLE_MS: u64 = 60_000
+/// A browser and the proxies of Vercel can together send more than the 32 headers and 8 KiB of the defaults.
+priv const MAX_HEADERS: u64 = 128
+priv const MAX_HEAD: u64 = 32_768
 
-/// Answers at once what needs no waiting, and leaves the rest to `blocking`.
-pub layer Exchange.Api(blocking: http.BodyPlan): http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b, blocking)? }
+/// Answers at once what needs no waiting, and leaves the rest to the workers.
+pub layer Exchange.Api: http.Exchange needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         .Reply(respond(meta, req))
     }
 }
 
-layer WorkerHandler.Api: http.WorkerHandler needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+priv layer WorkerHandler.Api: http.WorkerHandler needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         .Reply(respond(meta, req))
     }
@@ -40,7 +43,7 @@ pub fn serve(port: u16, signals: std.sys.SignalWatcher)
     let (server, handle) = http.BoundServer.bind(http.ServerConfig {
         addr: http.ANY_ADDR,
         port,
-        config: http.Config { idle_ms: IDLE_MS },
+        config: http.Config { idle_ms: IDLE_MS, max_headers: MAX_HEADERS, max_head: MAX_HEAD },
     }) catch {
         std.sys.IoError { kind, .. } => fail Stopped { reason: "could not listen on port $port: $kind" },
     }
@@ -64,7 +67,7 @@ priv fn answer_requests(move server: http.BoundServer, signals: std.sys.SignalWa
     }
     fails { Stopped }
 {
-    provide { http.WorkerLane.FromPool(pool), Exchange.Api(.Worker), http.Ticker.None, http.PipeLane.None } {
+    provide { http.WorkerLane.FromPool(pool), Exchange.Api, http.Ticker.None, http.PipeLane.None } {
         server.run_on_signals(signals) catch {
             std.sys.IoError { kind, .. } => fail Stopped { reason: "the server stopped: $kind" },
             _ => fail Stopped { reason: "two routes conflict" },

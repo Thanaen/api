@@ -31,8 +31,13 @@ pub fn Settings.from_env() -> Settings needs { std.sys.Env } fails { BadSetting 
     }
     let host = std.sys.Env.var_non_empty("POSTHOG_HOST") ?? DEFAULT_POSTHOG_HOST
     let posthog: Option<PostHogConfig> = match std.sys.Env.var_non_empty("POSTHOG_API_KEY") {
-        .Some(key) => .Some(PostHogConfig { api_key: std.Redacted.new(key), host: host.clone() }),
+        .Some(key) => .Some(PostHogConfig { api_key: std.Redacted.new(key), host: std.text.strip_suffix(host, "/") ?? host.clone() }),
         .None => .None,
     }
     Settings { port, database, posthog, local_services: endpoint is .Some(_) || host.starts_with("http://") }
+}
+
+/// How the HTTP client may connect.
+pub fn Settings.transport(settings: Settings) -> http.ClientReactorConfig {
+    http.ClientReactorConfig { allow_http: settings.local_services, allow_private_ips: settings.local_services }
 }

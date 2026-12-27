@@ -43,20 +43,15 @@ priv fn run() -> u64
         api.BadSetting { name } => fail Failed { reason: "$name is not usable" },
     }
     let .Some(db) = settings.database else { fail Failed { reason: "DATABASE_URL is not set" } }
-    let transport = http.ClientReactorConfig {
-        allow_http: settings.local_services,
-        allow_private_ips: settings.local_services,
-    }
-    provide { http.Client.Reactor(transport) } { apply_missing(db, DIRECTORY)? }
+    provide { http.Client.Reactor(settings.transport()) } { apply_missing(db, DIRECTORY)? }
 }
 
-/// Runs the files of `directory` that `db` has no record of, in the order of their names, and
-/// returns how many. Each one is applied entirely or not at all.
-pub fn apply_missing(db: api.neon.Database, directory: str) -> u64
-    needs { http.Client, std.sys.Fs } fails { Failed }
-{
+/// Runs the files of `directory` that `db` has no record of, all or none, and returns how many.
+///
+/// Files are applied in the order of their names, so the number of records tells which are missing.
+pub fn apply_missing(db: api.neon.Database, directory: str) -> u64 needs { http.Client, std.sys.Fs } fails { Failed } {
     try {
-        // Drizzle created this table and applied the first files. The hashes are the ones it computed.
+        // Drizzle created this table and applied the first files.
         db.batch([
             api.neon.Query { query: "CREATE SCHEMA IF NOT EXISTS drizzle" },
             api.neon.Query {
@@ -64,33 +59,22 @@ pub fn apply_missing(db: api.neon.Database, directory: str) -> u64
             },
         ], TIMEOUT_MS)?
         let applied = db.rows<Applied>(api.neon.Query { query: "SELECT hash FROM drizzle.__drizzle_migrations" }, TIMEOUT_MS)?
-        let count: u64 = 0
-        for entry in std.sys.Fs.list(directory)? {
-            if !entry.name.ends_with(".sql") { continue }
-            let sql = std.sys.Fs.read_text("$directory/${entry.name}")?
-            let hash = std.enc.hex_str(std.crypto.sha256(sql))
-            if applied.any({ known => known.hash == hash }) { continue }
-            db.batch(steps(sql, hash), TIMEOUT_MS) catch {
-                api.neon.QueryFailed { reason } => fail Failed { reason: "${entry.name}: $reason" },
-            }
-            count += 1
+        let files = [entry.name.clone() for entry in std.sys.Fs.list(directory)? if entry.name.ends_with(".sql")]
+        if files.len() <= applied.len() { return 0 }
+        let queries: Vec<api.neon.Query> = []
+        for i in applied.len()..files.len() {
+            let sql = std.sys.Fs.read_text("$directory/${files[i]}")?
+            for statement in sql.split(BREAKPOINT) { queries.push(api.neon.Query { query: statement.clone() }) }
+            queries.push(api.neon.Query {
+                query: "INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ($1, (extract(epoch FROM now()) * 1000)::bigint)",
+                params: [std.enc.hex_str(std.crypto.sha256(sql))],
+            })
         }
-        count
+        db.batch(move queries, TIMEOUT_MS)?
+        files.len() - applied.len()
     } catch {
         api.neon.QueryFailed { reason } => fail Failed { reason },
         std.sys.IoError { kind, path, .. } => fail Failed { reason: "could not read $path: $kind" },
         std.Malformed { .. } => fail Failed { reason: "a migration is not UTF-8 text" },
-        Failed { reason } => fail Failed { reason },
     }
-}
-
-/// The statements of a migration, then the record that it was applied.
-priv fn steps(sql: str, hash: str) -> Vec<api.neon.Query> {
-    let queries: Vec<api.neon.Query> = []
-    for statement in sql.split(BREAKPOINT) { queries.push(api.neon.Query { query: statement.clone() }) }
-    queries.push(api.neon.Query {
-        query: "INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ($1, (extract(epoch FROM now()) * 1000)::bigint)",
-        params: [hash.clone()],
-    })
-    queries
 }

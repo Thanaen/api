@@ -39,8 +39,8 @@ pub layer Telemetry.Queued(queue: std.sync.Channel<QueuedEvent>): Telemetry need
 }
 
 pub struct QueuedEvent {
-    event: Event,
-    captured_at: std.time.Timestamp,
+    priv event: Event,
+    priv captured_at: std.time.Timestamp,
 }
 
 pub fn QueuedEvent.queue() -> std.sync.Channel<QueuedEvent> { std.sync.Channel.new(QUEUE_LIMIT) }
@@ -115,7 +115,11 @@ pub fn deliver_events(queue: std.sync.Channel<QueuedEvent>, config: PostHogConfi
             .with_timeout(http.ClientTimeout { total_ms: DELIVERY_TIMEOUT_MS })
         match (try http.Client.execute(request)) {
             .Ok(response) => if !response.is_ok() { report_loss(batch.len(), "HTTP ${response.status}") },
-            .Err(error) => report_loss(batch.len(), error.describe()),
+            .Err(error) => {
+                report_loss(batch.len(), error.describe())
+                // A stopping server has no time to wait for each batch.
+                if queue.is_closed() { return }
+            },
         }
     }
 }

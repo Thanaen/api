@@ -29,9 +29,7 @@ pub fn Price.parse(text: str) -> Option<Price> {
         dotted = dotted || dot
         std.text.push_char(mut number, if dot { std.text.Char('.') } else { c })
     }
-    if number == "" || number == "." { return .None }
-    let padded = "0${number}0"
-    match (try std.num.parse_f64(if dotted { padded } else { number })) {
+    match (try std.num.parse_f64(number)) {
         .Ok(euros) => .Some(Price { euros }),
         .Err(_) => .None,
     }
@@ -52,16 +50,4 @@ impl std.Json for Price {
     fn absent() -> Self fails { std.json.Bad } {
         fail std.json.Bad { at: 0, field: .None, expected: "a price", found: .Missing }
     }
-}
-
-/// `text` without white space around it, no-break spaces included.
-pub fn trimmed(text: str) -> str {
-    let from = text.len()
-    let to: u64 = 0
-    for (at, c) in text.char_indices() {
-        if std.text.is_whitespace(c) || c == 0xfeff { continue }
-        from = std.num.min(from, at)
-        to = at + std.text.scalar_len(text.byte(at))
-    }
-    if from >= to { "" } else { text[from..to].clone() }
 }

@@ -15,15 +15,13 @@ pub struct Unpriced {
     pub price_text: str,
 }
 
-/// The trimmed text of the first `want` inside `node`, or `""`.
-priv fn text_in(page: api.markup.Document, node: api.markup.Node, want: api.markup.Selector) -> str {
-    let .Some(found) = page.first_in(node, want) else { return "" }
-    api.trimmed(page.text(found))
+/// The trimmed text of `node`, or `""` without one.
+priv fn text_of(page: api.markup.Document, node: Option<api.markup.Node>) -> str {
+    match node { .Some(found) => api.trimmed(page.text(found)), .None => "" }
 }
 
-priv fn attribute_in(page: api.markup.Document, node: api.markup.Node, want: api.markup.Selector, name: str) -> str {
-    let .Some(found) = page.first_in(node, want) else { return "" }
-    page.attribute(found, name)
+priv fn attribute_of(page: api.markup.Document, node: Option<api.markup.Node>, name: str) -> str {
+    match node { .Some(found) => page.attribute(found, name), .None => "" }
 }
 
 /// The first `tag` in the first element of `class` inside `node`.
@@ -42,10 +40,7 @@ pub fn parse_listing(html: str) -> Listing fails { api.Unavailable } {
         let id = std.text.parse_u64(page.attribute(card, "data-id-product")) ?? 0
         if id == 0 || seen.contains(id) { continue }
         seen.insert(id)
-        let price_text = match page.first_in(card, api.markup.Selector { classes: ["price"] }) {
-            .Some(node) => page.text(node),
-            .None => "",
-        }
+        let price_text = text_of(page, page.first_in(card, api.markup.Selector { classes: ["price"] }))
         let .Some(price) = api.Price.parse(price_text) else {
             listing.skipped.push(Unpriced { id, price_text })
             continue
@@ -54,10 +49,10 @@ pub fn parse_listing(html: str) -> Listing fails { api.Unavailable } {
         let image = within_class(page, card, "cover_image", "img")
         listing.paniers.push(PanierSummary {
             id,
-            name: match link { .Some(node) => api.trimmed(page.text(node)), .None => "" },
+            name: text_of(page, link),
             price,
-            url: match link { .Some(node) => page.attribute(node, "href"), .None => "" },
-            image_url: match image { .Some(node) => page.attribute(node, "src"), .None => "" },
+            url: attribute_of(page, link, "href"),
+            image_url: attribute_of(page, image, "src"),
         })
     }
     if listing.paniers.is_empty() { fail api.Unavailable { reason: "No basket found on the listing page" } }
@@ -66,12 +61,8 @@ pub fn parse_listing(html: str) -> Listing fails { api.Unavailable } {
 
 pub fn parse_detail(html: str, id: u64) -> PanierDetail fails { api.Unavailable } {
     let page = api.markup.Document.parse(html)
-    let title = page.first(api.markup.Selector { tag: "h1", classes: ["h1"], itemprop: "name" })
-    let name = match title { .Some(node) => api.trimmed(page.text(node)), .None => "" }
-    let price_text = match page.first(api.markup.Selector { tag: "span", itemprop: "price" }) {
-        .Some(node) => page.attribute(node, "content"),
-        .None => "",
-    }
+    let name = text_of(page, page.first(api.markup.Selector { tag: "h1", classes: ["h1"], itemprop: "name" }))
+    let price_text = attribute_of(page, page.first(api.markup.Selector { tag: "span", itemprop: "price" }), "content")
     let .Some(price) = api.Price.parse(price_text) else { fail no_basket(id) }
     if name == "" { fail no_basket(id) }
 
@@ -82,16 +73,13 @@ pub fn parse_detail(html: str, id: u64) -> PanierDetail fails { api.Unavailable 
         description: "",
         weight: "",
         servings: "",
-        image_url: match page.first(api.markup.Selector { classes: ["js-qv-product-cover"] }) {
-            .Some(node) => page.attribute(node, "src"),
-            .None => "",
-        },
+        image_url: attribute_of(page, page.first(api.markup.Selector { classes: ["js-qv-product-cover"] }), "src"),
         composition: [],
     }
     let about = api.markup.Selector { id: "product-description-short-$id", itemprop: "description" }
     if page.first(about) is .Some(node) {
         let text = page.text(node)
-        detail.description = text_in(page, node, api.markup.Selector { tag: "p" })
+        detail.description = text_of(page, page.first_in(node, api.markup.Selector { tag: "p" }))
         detail.weight = first_match(text, r"(?i)environ\s+[0-9]+(?:[.,][0-9]+)?\s*kg")
         detail.servings = first_match(text, r"(?i)pour\s+[0-9]+\s+(?:.{1,20}?\s)?personnes?\b")
         detail.composition = composition_of(page, node)

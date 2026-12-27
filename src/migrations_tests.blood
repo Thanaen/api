@@ -6,8 +6,7 @@ test "only the files that the database has no record of are run, statement by st
         std.sys.Fs.write("migrations/0000_first.sql", std.bytes.of_str("CREATE TABLE a ()"))?
         std.sys.Fs.write("migrations/0001_second.sql", std.bytes.of_str("DROP TABLE a;--> statement-breakpoint\nCREATE TABLE b ()"))?
         std.sys.Fs.write("migrations/notes.md", std.bytes.of_str("Not SQL"))?
-        let first = std.enc.hex_str(std.crypto.sha256("CREATE TABLE a ()"))
-        http.ClientStubCtrl.on(.Post, .Any, 200, "{\"rows\":[{\"hash\":\"$first\"}]}")
+        http.ClientStubCtrl.on(.Post, .Any, 200, "{\"rows\":[{\"hash\":\"any\"}]}")
         let db = api.neon.Database.from_url("postgres://db.example.com/main", .Some("http://localhost:4444/sql"))?
 
         assert apply_missing(db, "migrations")? == 1
