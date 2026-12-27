@@ -52,10 +52,20 @@ pub fn serve(port: u16, signals: std.sys.SignalWatcher)
     defer handle.release()
     std.sys.Stdio.eprintln("Listening on port ${server.port()}")
 
-    provide { Paniers.Live, Cinema.Live, http.SseHub.None, WorkerHandler.Api } {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide { Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, http.SseHub.None, WorkerHandler.Api } {
         scope {
             let workers = fork { pool.run() }
+            let refreshing_movies = fork { refresh_expired(movies) }
+            let refreshing_paniers = fork { refresh_expired(paniers) }
             let ended: Result<(), Stopped> = try answer_requests(move server, signals, pool)
+            movies.close()
+            paniers.close()
+            refreshing_movies.cancel()
+            refreshing_paniers.cancel()
             pool.close()
             workers.join_ok()
             ended?
