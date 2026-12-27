@@ -221,7 +221,10 @@ priv fn Cache.failed<T>(c: Cache<T>, key: str, cause: Unavailable) -> Unavailabl
 priv fn Cache.keep_new<T: std.Json + std.Clone + std.Storable + std.Portable>(c: Cache<T>, key: str, cached: Cached<T>)
     needs { Store }
 {
-    c.keep(key, cached)
+    // Also in place of one that expires later: a warm-up can end during the load, with the entry from before it.
+    c.entries.with_mutex { mut entries =>
+        let _ = entries.put(key.clone(), cached.clone())
+    }
     Store.write(key, std.json.encode(cached.content.data), cached.expires_at)
 }
 

@@ -330,3 +330,18 @@ test "a late warm-up doesn't replace what a request got, even with the same expi
         assert cache.in_memory("other", .Current) is .Some(warmed) && warmed.content.data == "stored"
     }
 }
+
+test "a warm-up that ends during a load doesn't replace what the load brings, even with a later expiry" {
+    provide { std.sys.Clock.Test, Store.None } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        let _ = cache.load("key", {
+            => let old = for_minutes("old", 60)
+            let stored: Map<str, StoredEntry> = Map.new()
+            stored.insert("key", StoredEntry { json: "\"old\"", created_at: std.sys.Clock.wall(), expires_at: old.expires_at })
+            cache.warm("key", stored)
+            Result.Ok(for_a_minute("new"))
+        })?
+        assert cache.in_memory("key", .Current) is .Some(kept) && kept.content.data == "new"
+    }
+}
