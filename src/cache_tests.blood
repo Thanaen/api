@@ -10,21 +10,23 @@ priv layer Store.Holding(entry: Option<StoredEntry>, written: std.sync.Channel<s
     }
 }
 
-priv fn for_a_minute(value: str) -> Fresh<str> needs { std.sys.Clock } {
-    Fresh { data: value.clone(), expires_at: std.time.Timestamp { ns: std.sys.Clock.wall().ns + MINUTE_NS } }
+priv fn for_minutes(value: str, minutes: i64) -> Fresh<str> needs { std.sys.Clock } {
+    Fresh { data: value.clone(), expires_at: std.time.Timestamp { ns: std.sys.Clock.wall().ns + minutes * MINUTE_NS } }
 }
+
+priv fn for_a_minute(value: str) -> Fresh<str> needs { std.sys.Clock } { for_minutes(value, 1) }
 
 test "data is loaded once until it expires" {
     provide { std.sys.Clock.Test, Store.None } {
         let cache: Cache<str> = Cache.new()
         defer cache.release()
-        assert cache.get_or_load("key", { => Result.Ok(for_a_minute("first")) })?.content.data == "first"
+        assert cache.get_or_load("key", .Current, { => Result.Ok(for_a_minute("first")) })?.content.data == "first"
 
         std.sys.Clock.Test.advance(std.time.nanos(MINUTE_NS.to_u64()))
-        assert cache.get_or_load("key", { => Result.Ok(for_a_minute("second")) })?.content.data == "first"
+        assert cache.get_or_load("key", .Current, { => Result.Ok(for_a_minute("second")) })?.content.data == "first"
 
         std.sys.Clock.Test.advance(std.time.nanos(1))
-        assert cache.get_or_load("key", { => Result.Ok(for_a_minute("second")) })?.content.data == "second"
+        assert cache.get_or_load("key", .Current, { => Result.Ok(for_a_minute("second")) })?.content.data == "second"
     }
 }
 
@@ -32,10 +34,10 @@ test "a failed load is tried again after a second" {
     provide { std.sys.Clock.Test, Store.None } {
         let cache: Cache<str> = Cache.new()
         defer cache.release()
-        assert (try cache.get_or_load("key", { => Result.Err(Unavailable { reason: "down" }) })) is .Err(_)
-        assert (try cache.get_or_load("key", { => Result.Ok(for_a_minute("up")) })) is .Err(_)
+        assert (try cache.get_or_load("key", .Current, { => Result.Err(Unavailable { reason: "down" }) })) is .Err(_)
+        assert (try cache.get_or_load("key", .Current, { => Result.Ok(for_a_minute("up")) })) is .Err(_)
         std.sys.Clock.Test.advance(std.time.nanos(1_000_000_000))
-        assert cache.get_or_load("key", { => Result.Ok(for_a_minute("up")) })?.content.data == "up"
+        assert cache.get_or_load("key", .Current, { => Result.Ok(for_a_minute("up")) })?.content.data == "up"
     }
 }
 
@@ -50,11 +52,55 @@ test "a stored entry keeps its date and its expiry" {
     provide { std.sys.Clock.Test, Store.Holding(.Some(stored.clone()), written) } {
         let cache: Cache<str> = Cache.new()
         defer cache.release()
-        let cached = cache.get_or_load("key", { => Result.Err(Unavailable { reason: "not asked" }) })?
+        let cached = cache.get_or_load("key", .Current, { => Result.Err(Unavailable { reason: "not asked" }) })?
         assert cached.content == Timestamped { data: "stored", last_updated: "2026-12-24T10:00:00.120Z" }
         assert cached.expires_at == stored.expires_at
     }
     assert written.len() == 0
+}
+
+test "an expired entry is answered for as long as it was kept, up to an hour" {
+    provide { std.sys.Clock.Test, Store.None } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        let lifetimes: Vec<(i64, i64)> = [(1_440, 60), (5, 5)]
+        for (kept, answered) in lifetimes {
+            let key = "$kept minutes"
+            let _ = cache.get_or_load(key, .Current, { => Result.Ok(for_minutes("old", kept)) })?
+            std.sys.Clock.Test.advance(std.time.nanos(((kept + answered) * MINUTE_NS).to_u64()))
+            assert cache.get_or_load(key, .Expired, { => Result.Ok(for_a_minute("new")) })?.content.data == "old"
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            assert cache.get_or_load(key, .Expired, { => Result.Ok(for_a_minute("new")) })?.content.data == "new"
+        }
+    }
+}
+
+test "a failed load keeps the expired entry" {
+    provide { std.sys.Clock.Test, Store.None } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        let _ = cache.get_or_load("key", .Current, { => Result.Ok(for_a_minute("old")) })?
+        std.sys.Clock.Test.advance(std.time.nanos(MINUTE_NS.to_u64() + 1))
+        let failure: Result<Fresh<str>, Unavailable> = .Err(Unavailable { reason: "down" })
+        assert (try cache.get_or_load("key", .Current, { => failure.clone() })) is .Err(_)
+        assert cache.get_or_load("key", .Expired, { => failure.clone() })?.content.data == "old"
+    }
+}
+
+test "an expired stored entry is for those who accept it" {
+    let stored = StoredEntry {
+        json: "\"stored\"",
+        created_at: std.time.Timestamp { ns: -100 * MINUTE_NS },
+        expires_at: std.time.Timestamp { ns: -30 * MINUTE_NS },
+    }
+    let written: std.sync.Channel<str> = std.sync.Channel.new(4)
+    defer written.release()
+    provide { std.sys.Clock.Test, Store.Holding(.Some(stored), written) } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        assert cache.get_or_load("key", .Expired, { => Result.Ok(for_a_minute("new")) })?.content.data == "stored"
+        assert cache.get_or_load("key", .Current, { => Result.Ok(for_a_minute("new")) })?.content.data == "new"
+    }
 }
 
 test "a stored entry of another version is replaced" {
@@ -66,7 +112,7 @@ test "a stored entry of another version is replaced" {
     } {
         let cache: Cache<str> = Cache.new()
         defer cache.release()
-        assert cache.get_or_load("key", { => Result.Ok(for_a_minute("new")) })?.content.data == "new"
+        assert cache.get_or_load("key", .Current, { => Result.Ok(for_a_minute("new")) })?.content.data == "new"
     }
     assert written.try_recv()? == "key=\"new\""
 }
@@ -85,7 +131,7 @@ test "callers that ask at once share one load" {
 }
 
 priv fn slow_load(cache: Cache<str>, loads: std.sync.Atomic<u64>) -> Option<str> needs { Store, std.sys.Clock } {
-    let cached: Option<Cached<str>> = try cache.get_or_load("key", { =>
+    let cached: Option<Cached<str>> = try cache.get_or_load("key", .Current, { =>
         let _ = loads.fetch_add(1, .AcqRel)
         std.sys.Clock.sleep(std.time.millis(20))
         Result.Ok(for_a_minute("loaded"))

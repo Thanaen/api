@@ -10,7 +10,7 @@ pub struct StoredEntry {
 }
 
 pub shareable service Store {
-    /// The newest entry of `key` that hasn't expired.
+    /// The newest entry of `key`. One that expired less than [[STALE_SECONDS]] ago is only for want of another.
     fn read(key: str) -> Option<StoredEntry>;
     fn write(key: str, json: str, expires_at: std.time.Timestamp);
 }
@@ -112,8 +112,8 @@ priv fn read_entry(db: api.neon.Database, key: str) -> Option<StoredEntry>
                    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
                    to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS expires_at
             FROM cache
-            WHERE key = $1 AND expires_at > now()
-            ORDER BY created_at DESC
+            WHERE key = $1 AND expires_at > now() - interval '$STALE_SECONDS seconds'
+            ORDER BY expires_at <= now(), created_at DESC
             LIMIT 1
             """,
         params: [key.clone()],

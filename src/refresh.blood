@@ -1,0 +1,78 @@
+/// Fetches expired entries again, beside the requests that were answered with them.
+namespace api
+
+/// What the upstream sites provide.
+@derive(Copy, Eq, Hash)
+pub enum Source { Movies, Paniers, Panier(u64) }
+
+pub shareable service Refreshes {
+    /// Has `source` fetched again soon, unless that is under way or was tried a moment ago.
+    fn request(source: Source);
+}
+
+/// Hands requests to [[refresh_expired]]. Each site has its own queue, so a slow site doesn't delay the
+/// other, and gets one background request at a time.
+pub layer Refreshes.Queued(movies: RefreshQueue, paniers: RefreshQueue): Refreshes needs { std.sys.Clock } {
+    fn request(source: Source) {
+        match source {
+            .Movies => movies.add(source),
+            .Paniers | .Panier(_) => paniers.add(source),
+        }
+    }
+}
+
+/// How long a source is left alone after an attempt. Every request for an expired entry asks for a refresh, so
+/// this is the pace of the attempts while a site is down.
+priv const PAUSE_NS: u64 = 60_000_000_000
+priv const UNTIL_DONE: u64 = std.u64.MAX
+
+pub struct RefreshQueue {
+    priv waiting: std.sync.Channel<Source>,
+    /// The time from which each source may be queued again.
+    priv paused: Shared<Mutex<Map<Source, u64>>>,
+}
+
+pub fn RefreshQueue.new() -> RefreshQueue {
+    // Unbounded, but a source is in it once at most.
+    RefreshQueue { waiting: std.sync.Channel.new(0), paused: Shared.new_mutex(Map.new<Source, u64>()) }
+}
+
+pub fn RefreshQueue.close(q: RefreshQueue) { q.waiting.close() }
+
+pub fn RefreshQueue.release(move q: RefreshQueue) {
+    let RefreshQueue { waiting, paused } = move q
+    waiting.release()
+    Shared.release_mutex(move paused)
+}
+
+priv fn RefreshQueue.add(q: RefreshQueue, source: Source) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let added = q.paused.with_mutex { mut paused =>
+        if (paused.lookup(source) ?? 0) > now { false } else {
+            paused.insert(source, UNTIL_DONE)
+            true
+        }
+    }
+    // Only a stopping server refuses it.
+    if added { let _ = q.waiting.try_send(source) }
+}
+
+/// Fetches what `queue` asks for until it is closed.
+pub fn refresh_expired(queue: RefreshQueue) needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+    while (try queue.waiting.recv()).ok() is .Some(source) { queue.refresh(source) }
+}
+
+pub fn RefreshQueue.refresh(q: RefreshQueue, source: Source) needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+    try {
+        match source {
+            .Movies => { let _ = Cinema.programme(.Current)? },
+            .Paniers => { let _ = Paniers.listing(.Current)? },
+            .Panier(id) => { let _ = Paniers.detail(id, .Current)? },
+        }
+    } catch {
+        // Nobody else hears of it: clients still get the expired entry.
+        Unavailable { reason } => Telemetry.record_exception("Unavailable", reason, ExceptionContext { operation: "refresh" }),
+    }
+    let next = std.sys.Clock.now() + PAUSE_NS
+    q.paused.with_mutex { mut paused => paused.insert(source, next) }
+}
