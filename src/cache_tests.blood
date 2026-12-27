@@ -10,12 +10,31 @@ priv layer Store.Holding(entry: Option<StoredEntry>, written: std.sync.Channel<s
     }
 }
 
+/// A store that takes `delay_ms` to answer that it has `entry`, unless the caller gives up.
+priv layer Store.Slow(entry: Option<StoredEntry>, delay_ms: i64, written: std.sync.Channel<str>): Store
+    needs { std.tasks.Tasks }
+{
+    fn read(_key: str) -> Option<StoredEntry> {
+        if (try std.tasks.sleep(std.time.millis(delay_ms))) is .Err(_) { return .None }
+        entry.clone()
+    }
+    fn write(key: str, json: str, _expires_at: std.time.Timestamp) {
+        let _ = written.try_send("$key=$json")
+    }
+}
+
+priv const STORED: StoredEntry = StoredEntry {
+    json: "\"stored\"",
+    created_at: std.time.Timestamp { ns: 0 },
+    expires_at: std.time.Timestamp { ns: MINUTE_NS },
+}
+
 priv fn for_a_minute(value: str) -> Fresh<str> needs { std.sys.Clock } {
     Fresh { data: value.clone(), expires_at: std.time.Timestamp { ns: std.sys.Clock.wall().ns + MINUTE_NS } }
 }
 
 test "data is loaded once until it expires" {
-    provide { std.sys.Clock.Test, Store.None } {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, Store.None } {
         let cache: Cache<str> = Cache.new()
         defer cache.release()
         assert cache.get_or_load("key", { => Result.Ok(for_a_minute("first")) })?.content.data == "first"
@@ -29,7 +48,7 @@ test "data is loaded once until it expires" {
 }
 
 test "a failed load is tried again after a second" {
-    provide { std.sys.Clock.Test, Store.None } {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, Store.None } {
         let cache: Cache<str> = Cache.new()
         defer cache.release()
         assert (try cache.get_or_load("key", { => Result.Err(Unavailable { reason: "down" }) })) is .Err(_)
@@ -47,7 +66,7 @@ test "a stored entry keeps its date and its expiry" {
     }
     let written: std.sync.Channel<str> = std.sync.Channel.new(4)
     defer written.release()
-    provide { std.sys.Clock.Test, Store.Holding(.Some(stored.clone()), written) } {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, Store.Holding(.Some(stored.clone()), written) } {
         let cache: Cache<str> = Cache.new()
         defer cache.release()
         let cached = cache.get_or_load("key", { => Result.Err(Unavailable { reason: "not asked" }) })?
@@ -62,13 +81,69 @@ test "a stored entry of another version is replaced" {
     let written: std.sync.Channel<str> = std.sync.Channel.new(4)
     defer written.release()
     provide {
-        std.sys.Clock.Test, Store.Holding(.Some(StoredEntry { json: "{}", created_at: epoch, expires_at: epoch }), written)
+        std.sys.Clock.Test, std.tasks.PoolTasks,
+        Store.Holding(.Some(StoredEntry { json: "{}", created_at: epoch, expires_at: epoch }), written)
     } {
         let cache: Cache<str> = Cache.new()
         defer cache.release()
         assert cache.get_or_load("key", { => Result.Ok(for_a_minute("new")) })?.content.data == "new"
     }
     assert written.try_recv()? == "key=\"new\""
+}
+
+test "upstream is not asked when the store has the entry in time" {
+    let written: std.sync.Channel<str> = std.sync.Channel.new(4)
+    defer written.release()
+    let loads: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, Store.Slow(.Some(STORED), 10, written) } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        let cached = cache.get_or_load("key", { =>
+            let _ = loads.fetch_add(1, .AcqRel)
+            Result.Ok(for_a_minute("fetched"))
+        })?
+        assert cached.content.data == "stored"
+    }
+    assert loads.load(.Acquire) == 0
+}
+
+@timeout(ms: 5_000)
+test "a store that is slow to answer is not waited for" {
+    let written: std.sync.Channel<str> = std.sync.Channel.new(4)
+    defer written.release()
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, Store.Slow(.Some(STORED), 60_000, written) } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        assert cache.get_or_load("key", { => Result.Ok(for_a_minute("fetched")) })?.content.data == "fetched"
+    }
+    assert written.try_recv()? == "key=\"fetched\""
+}
+
+@timeout(ms: 5_000)
+test "a late stored entry ends the wait for an upstream site that is slower" {
+    let written: std.sync.Channel<str> = std.sync.Channel.new(4)
+    defer written.release()
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, Store.Slow(.Some(STORED), 200, written) } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        let cached = cache.get_or_load("key", { =>
+            let _ = std.sync.WaitFlag.new().wait_cancel(.None)
+            Result.Err(Unavailable { reason: "given up" })
+        })?
+        assert cached.content.data == "stored"
+    }
+    assert written.len() == 0
+}
+
+test "a late stored entry replaces a failed load" {
+    let written: std.sync.Channel<str> = std.sync.Channel.new(4)
+    defer written.release()
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, Store.Slow(.Some(STORED), 200, written) } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        let cached = cache.get_or_load("key", { => Result.Err(Unavailable { reason: "down" }) })?
+        assert cached.content.data == "stored"
+    }
 }
 
 test "callers that ask at once share one load" {
@@ -84,7 +159,9 @@ test "callers that ask at once share one load" {
     }
 }
 
-priv fn slow_load(cache: Cache<str>, loads: std.sync.Atomic<u64>) -> Option<str> needs { Store, std.sys.Clock } {
+priv fn slow_load(cache: Cache<str>, loads: std.sync.Atomic<u64>) -> Option<str>
+    needs { Store, std.sys.Clock, std.tasks.Tasks }
+{
     let cached: Option<Cached<str>> = try cache.get_or_load("key", { =>
         let _ = loads.fetch_add(1, .AcqRel)
         std.sys.Clock.sleep(std.time.millis(20))

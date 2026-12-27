@@ -24,20 +24,17 @@ test "the database returns the newest entry of a key and keeps four" {
                 let now = std.sys.Clock.wall()
                 let later = std.time.parse_rfc3339("2100-01-02T03:04:05.678Z")?
                 let writes = PendingWrite.queue()
-                let (missing, newest, expired, other) = scope {
-                    let writer = fork { perform_writes(db, writes) }
-                    let reads = provide { Store.Neon(db, writes) } {
-                        let missing = Store.read("key")
-                        Store.write("other", "\"alone\"", later)
-                        for version in 0..5 { Store.write("key", "{\"version\":$version}", later) }
-                        Store.write("expired", "1", now)
-                        (missing, Store.read("key"), Store.read("expired"), Store.read("other"))
-                    }
+                defer writes.release()
+                let (missing, newest, expired, other) = provide { Store.Neon(db, writes) } {
+                    let missing = Store.read("key")
+                    Store.write("other", "\"alone\"", later)
+                    for version in 0..5 { Store.write("key", "{\"version\":$version}", later) }
+                    Store.write("expired", "1", now)
+                    // Nobody waits for a write, and closing the queue leaves what is in it to be stored.
                     writes.close()
-                    writer.join_ok()
-                    reads
+                    perform_writes(db, writes)
+                    (missing, Store.read("key"), Store.read("expired"), Store.read("other"))
                 }
-                writes.close_drain({ move pending => PendingWrite.release(move pending) })
                 assert missing is .None && expired is .None && other is .Some(_)
                 let .Some(entry) = newest else { assert false; return }
                 assert std.json.Value.parse(entry.json)? == std.json.Value.parse("{\"version\":4}")?
@@ -46,5 +43,46 @@ test "the database returns the newest entry of a key and keeps four" {
                 assert kept == [Count { entries: "4" }]
             }
         }
+    }
+}
+
+test "a read that is given up counts as slow, not as failed" {
+    let events = QueuedEvent.queue()
+    defer events.release()
+    let writes = PendingWrite.queue()
+    defer writes.release()
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Telemetry.Queued(events)
+    } {
+        let db = api.neon.Database.from_url("postgres://user:secret@db.example.com/main", .None)?
+        provide { Store.Neon(db, writes) } {
+            assert Store.read("key") is .None
+            scope {
+                std.tasks.scope_token().cancel()
+                assert Store.read("key") is .None
+            }
+        }
+    }
+    assert events.try_recv()?.event.name == "$$exception"
+    let given_up = events.try_recv()?.event
+    assert given_up.name == "db_cache_slow"
+    assert given_up.properties == "{\"operation\":\"read\",\"duration_ms\":0,\"answered\":false}"
+}
+
+// Less than the time a caller once waited for each write.
+@timeout(ms: 1_000)
+test "callers don't wait for a write, and closing the queue doesn't lose it" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Telemetry.None } {
+        http.ClientStubCtrl.on(.Post, .Any, 200, "{}")
+        let db = api.neon.Database.from_url("postgres://user:secret@db.example.com/main", .None)?
+        let writes = PendingWrite.queue()
+        defer writes.release()
+        provide { Store.Neon(db, writes) } {
+            for key in ["one", "two"] { Store.write(key, "1", std.sys.Clock.wall()) }
+        }
+        writes.close()
+        perform_writes(db, writes)
+        assert http.ClientStubCtrl.requests().len() == 2
     }
 }

@@ -71,7 +71,7 @@ test "an incomplete programme is asked for again after five minutes" {
     let one_movie = "[{\"id\":\"1\",\"title\":\"A\"}]"
     let two_scheduled = "{\"P9022\":{\"schedule\":{\"1\":{},\"2\":{}}}}"
     provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, api.Store.None, api.Telemetry.None,
         api.Cinema.Live
     } {
         upstream_answers("{\"P9022\":{\"schedule\":{}}}", "[]")
@@ -91,7 +91,7 @@ test "an incomplete programme is asked for again after five minutes" {
 
 test "a programme without any of its movies is an upstream failure" {
     provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, api.Store.None, api.Telemetry.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, api.Store.None, api.Telemetry.None,
         api.Cinema.Live
     } {
         upstream_answers("{\"P9022\":{\"schedule\":{\"1\":{}}}}", "[]")

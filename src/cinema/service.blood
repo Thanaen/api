@@ -6,7 +6,7 @@ pub shareable service Cinema {
     fn list() -> Cached<Vec<api.cinema.Movie>> fails { Unavailable };
 }
 
-pub layer Cinema.Live: Cinema needs { http.Client, Store, Telemetry, std.sys.Clock } {
+pub layer Cinema.Live: Cinema needs { http.Client, Store, Telemetry, std.sys.Clock, std.tasks.Tasks } {
     let programmes: Cache<Vec<api.cinema.Movie>> = Cache.new()
     defer release_programmes(move programmes)
 

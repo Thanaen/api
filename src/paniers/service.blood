@@ -8,7 +8,7 @@ pub shareable service Paniers {
     fn find(id: u64) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable };
 }
 
-pub layer Paniers.Live: Paniers needs { http.Client, Store, Telemetry, std.sys.Clock } {
+pub layer Paniers.Live: Paniers needs { http.Client, Store, Telemetry, std.sys.Clock, std.tasks.Tasks } {
     let listings: Cache<Vec<api.paniers.PanierSummary>> = Cache.new()
     defer release_listings(move listings)
     let details: Cache<api.paniers.PanierDetail> = Cache.new()

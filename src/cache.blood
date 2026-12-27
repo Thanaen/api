@@ -31,6 +31,12 @@ priv struct Failure {
     expires_at: std.time.Timestamp,
 }
 
+/// What a lookup found, and whether the store has it already.
+priv struct Found<T> {
+    cached: Cached<T>,
+    stored: bool,
+}
+
 /// Entries of one type, shared by every worker. Keys must come from a bounded set, not from clients.
 pub struct Cache<T> {
     priv entries: Shared<Mutex<Map<str, Cached<T>>>>,
@@ -53,7 +59,8 @@ pub fn Cache.release<T: std.Portable>(move c: Cache<T>) {
     lookups.release()
 }
 
-/// The entry of `key` from memory, else from the store, else from `load`.
+/// The entry of `key` from memory, else from the store or from `load`: a store that is slow to answer
+/// competes with `load`.
 ///
 /// Callers that miss on the same key at once share one lookup. A failed `load` is tried again
 /// after a second.
@@ -61,7 +68,7 @@ pub fn Cache.get_or_load<T: std.Json + std.Clone + std.Storable + std.Portable +
     c: Cache<T>,
     key: str,
     load: () -> Result<Fresh<T>, Unavailable>,
-) -> Cached<T> needs { Store, std.sys.Clock } fails { Unavailable } {
+) -> Cached<T> needs { Store, std.sys.Clock, std.tasks.Tasks } fails { Unavailable } {
     if c.in_memory(key) is .Some(cached) { return cached }
     let looked_up = c.lookups.run_cloned(key.clone(), { => try c.look_up(key, load) }) catch {
         std.tasks.Cancelled => fail Unavailable { reason: "the server is stopping" },
@@ -75,21 +82,17 @@ priv fn Cache.in_memory<T: std.Clone + std.Storable + std.Portable>(c: Cache<T>,
     if cached.expires_at.ns >= now.ns { .Some(cached) } else { .None }
 }
 
-priv fn Cache.look_up<T: std.Json + std.Clone + std.Storable + std.Portable>(
+priv fn Cache.look_up<T: std.Json + std.Clone + std.Storable + std.Portable + std.Shareable>(
     c: Cache<T>,
     key: str,
     load: () -> Result<Fresh<T>, Unavailable>,
-) -> Cached<T> needs { Store, std.sys.Clock } fails { Unavailable } {
+) -> Cached<T> needs { Store, std.sys.Clock, std.tasks.Tasks } fails { Unavailable } {
     // Another lookup may have ended between the miss and this one.
     if c.in_memory(key) is .Some(cached) { return cached }
     if c.failures.with_mutex({ failures => failures.get_cloned(key) }) is .Some(failure) {
         if failure.expires_at.ns > std.sys.Clock.wall().ns { fail failure.cause.clone() }
     }
-    if stored_entry<T>(key) is .Some(cached) {
-        c.keep(key, cached)
-        return cached
-    }
-    let fresh = load() catch {
+    let Found { cached, stored } = first_found<T>(key, load) catch {
         cause => {
             let failure = Failure {
                 cause: cause.clone(),
@@ -101,13 +104,54 @@ priv fn Cache.look_up<T: std.Json + std.Clone + std.Storable + std.Portable>(
             fail cause
         },
     }
-    let cached = Cached {
+    c.keep(key, cached)
+    if !stored { Store.write(key, std.json.encode(cached.content.data), cached.expires_at) }
+    cached
+}
+
+/// The first of the entry in the store and what `load` returns, which starts when the store has nothing or is
+/// slow. The other one is given up.
+priv fn first_found<T: std.Json + std.Clone + std.Storable + std.Portable + std.Shareable>(
+    key: str,
+    load: () -> Result<Fresh<T>, Unavailable>,
+) -> Result<Found<T>, Unavailable> needs { Store, std.sys.Clock, std.tasks.Tasks } {
+    let missing = std.sync.WaitFlag.new()
+    scope {
+        let race = std.tasks.scope_token()
+        // In a scope of its own, because a task can't use the token of the scope it belongs to.
+        let found: Result<Found<T>, Unavailable> = scope {
+            // The read stays on this thread: on a busy CPU, a new task can start later than the store answers.
+            let loading = fork {
+                let _ = missing.wait_cancel(.Some(SLOW_READ_MS * 1_000_000))
+                let loaded: Result<Fresh<T>, Unavailable> =
+                    if race.is_cancelled() { .Err(Unavailable { reason: "not asked" }) } else { load() }
+                if loaded is .Ok(_) { race.cancel() }
+                loaded
+            }
+            match stored_entry<T>(key) {
+                .Some(cached) => {
+                    race.cancel()
+                    loading.cancel()
+                    .Ok(Found { cached, stored: true })
+                },
+                .None => {
+                    missing.notify_all()
+                    match move loading.join_ok() {
+                        .Ok(fresh) => .Ok(Found { cached: fresh_entry(move fresh), stored: false }),
+                        .Err(cause) => .Err(cause),
+                    }
+                },
+            }
+        }
+        found
+    }
+}
+
+priv fn fresh_entry<T>(move fresh: Fresh<T>) -> Cached<T> needs { std.sys.Clock } {
+    Cached {
         content: Timestamped { data: fresh.data, last_updated: api.calendar.iso_millis(std.sys.Clock.wall()) },
         expires_at: fresh.expires_at,
     }
-    c.keep(key, cached)
-    Store.write(key, std.json.encode(cached.content.data), cached.expires_at)
-    cached
 }
 
 /// The stored entry of `key`. One that this version can't read counts as missing.

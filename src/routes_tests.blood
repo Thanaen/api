@@ -3,7 +3,9 @@ namespace api
 priv const LISTING_PATH: str = "/5-les-paniers-de-saison"
 
 /// The whole API, given an HTTP client.
-pub bundle Offline = { std.sys.Clock.Test, Store.None, Telemetry.None, Paniers.Live, Cinema.Live, Exchange.Api }
+pub bundle Offline = {
+    std.sys.Clock.Test, std.tasks.PoolTasks, Store.None, Telemetry.None, Paniers.Live, Cinema.Live, Exchange.Api
+}
 
 /// The upstream sites as the fixtures have them.
 priv fn upstream_works() needs { http.ClientStubCtrl, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -89,15 +91,14 @@ test "an upstream failure is a bad gateway that nobody caches" {
 
 test "a failing database doesn't keep upstream data from callers" {
     provide {
-        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Telemetry.None
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Telemetry.None
     } {
         upstream_works()?
         http.ClientStubCtrl.on(.Post, .Any, 500, "")
         let db = api.neon.Database.from_url("postgres://user:secret@db.example.com/main", .None)?
         let writes = PendingWrite.queue()
-        defer writes.close_drain({ move pending => PendingWrite.release(move pending) })
-        // Nothing performs writes here, so they must not be waited for.
-        writes.close()
+        defer writes.release()
         provide { Store.Neon(db, writes), Paniers.Live, Cinema.Live, Exchange.Api } {
             let server = http.TestServer.new()?
             assert server.get("/moncine/movies").status == 200
@@ -113,8 +114,8 @@ test "every request is recorded with the status sent" {
     let events = QueuedEvent.queue()
     defer events.release()
     provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.Queued(events),
-        Paniers.Live, Cinema.Live, Exchange.Api
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks, Store.None,
+        Telemetry.Queued(events), Paniers.Live, Cinema.Live, Exchange.Api
     } {
         let server = http.TestServer.new()?
         let cases: Vec<(str, u16)> = [("/", 302), ("/mcp/", 405), ("/nope", 404)]
