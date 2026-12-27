@@ -1,10 +1,10 @@
 namespace api
 
-/// Test clocks start at midnight on a Thursday. From then until just after the first programme expires, and the
-/// first and the second baskets.
+/// Test clocks start at midnight on a Thursday. From then until just after the first programme expires, the first
+/// baskets do, and those fetched right after that programme do.
 priv const PROGRAMME_NS: u64 = 532_801_000_000_000
-priv const BASKETS_NS: u64 = 176_401_000_000_000
-priv const NEXT_BASKETS_NS: u64 = 781_201_000_000_000
+priv const BASKETS_NS: u64 = 43_201_000_000_000
+priv const NEXT_BASKETS_NS: u64 = 648_001_000_000_000
 
 priv const EXPIRED: str = "public, max-age=0, s-maxage=5"
 
@@ -177,7 +177,7 @@ test "a basket is not announced as current on the word of an expired listing" {
         std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
         Store.None, Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
     } {
-        // A basket without a price makes the listing incomplete, so it expires days before the basket below.
+        // A basket without a price makes the listing incomplete, so it expires hours before the basket below.
         let full = std.sys.Fs.read_text("test/fixtures/listing.html")?
         let page = std.sys.Fs.read_text("test/fixtures/detail.html")?
         http.ClientStubCtrl.on_get(LISTING_PATH, 200, std.text.replace(full, "30,00 €", "sur demande"))

@@ -189,7 +189,7 @@ pub const DOCUMENT: str = r##"{
       "get": {
         "operationId": "listPaniers",
         "summary": "List all paniers de saison",
-        "description": "Returns all seasonal baskets currently available on panierdeladour.com. Each entry includes the basket name, price, and image. Baskets without a readable price are left out. Responses are cached until the next Saturday, or five minutes when a basket was left out. After that, the previous response may still be returned for a short time, up to an hour, while the new baskets are fetched. The `lastUpdated` timestamp indicates data freshness.",
+        "description": "Returns all seasonal baskets currently available on panierdeladour.com. Each entry includes the basket name, price, and image. Baskets without a readable price are left out. Responses are cached until the next Monday or Thursday at 12:00 UTC, or five minutes when a basket was left out. After that, the previous response may still be returned for a short time, up to an hour, while the new baskets are fetched. The `lastUpdated` timestamp indicates data freshness.",
         "tags": [
           "Paniers de l'Adour"
         ],
@@ -231,7 +231,7 @@ pub const DOCUMENT: str = r##"{
       "get": {
         "operationId": "getPanierById",
         "summary": "Get panier detail by ID",
-        "description": "Returns full details for a specific seasonal basket, including its description, weight, servings, and a composition table listing each product with its geographic origin. Returns 404 if no listed basket matches the given ID. For a short time after the weekly change, up to an hour, the previous details may still be returned, even for a basket that is no longer listed, while the new ones are fetched.",
+        "description": "Returns full details for a specific seasonal basket, including its description, weight, servings, and a composition table listing each product with its geographic origin. Returns 404 if no listed basket matches the given ID. For a short time after the cached details expire, up to an hour, the previous details may still be returned, even for a basket that is no longer listed, while the new ones are fetched.",
         "tags": [
           "Paniers de l'Adour"
         ],
