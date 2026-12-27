@@ -17,8 +17,9 @@ priv const BATCH_BYTES: u64 = 2_000_000
 /// How long an attempt may take. Also how long a closed queue may take to empty, after the attempt or the pause
 /// in progress.
 priv const DELIVERY_TIMEOUT_MS: u64 = 5_000
-/// How long a batch is sent again before it is dropped, so that one that always fails doesn't block the others.
-priv const RETRY_LIMIT_MS: u64 = 300_000
+/// How long a batch is sent again after its first failure. PostHog may store the events of attempts that time out,
+/// so this allows few of those, and a batch that always fails doesn't block the others for long.
+priv const RETRY_LIMIT_MS: u64 = 30_000
 priv const FIRST_PAUSE_MS: u64 = 250
 priv const LONGEST_PAUSE_MS: u64 = 2_000
 
@@ -127,7 +128,13 @@ pub struct PostHogConfig {
     pub host: str,
 }
 
-/// How an attempt to send a batch ended.
+/// How sending a batch ended.
+priv enum Outcome {
+    Delivered,
+    Lost { reason: str },
+}
+
+/// How one attempt to send a batch ended.
 priv enum Attempt {
     Delivered,
     /// Sending the batch again would change nothing.
@@ -136,56 +143,60 @@ priv enum Attempt {
     Failed { reason: str },
 }
 
-/// Sends queued events until `queue` is closed and empty, or takes too long to empty. A batch that fails is
-/// sent again for a while, and newer events wait.
+/// Sends queued events until `queue` is closed and empty, or takes too long to empty. Newer events wait while a
+/// batch is sent again.
 pub fn deliver_events(queue: EventQueue, config: PostHogConfig)
     needs { http.Client, std.sys.Stdio, std.sys.Clock, std.sys.Random }
 {
     defer queue.report_dropped()
     let closing: Option<std.time.Timer> = .None
-    while (try queue.events.recv()).ok() is .Some(first) {
-        let size = first.event.properties.len()
-        let batch: Vec<QueuedEvent> = [first]
-        while batch.len() < BATCH_LIMIT && size < BATCH_BYTES {
-            match move queue.events.try_recv() {
-                .Ok(next) => {
-                    size += next.event.properties.len()
-                    batch.push(move next)
-                },
-                .Err(_) => break,
-            }
+    while next_batch(queue) is .Some(batch) {
+        // A stopping server has no time to wait for every batch.
+        if time_left_ms(queue, mut closing) == 0 {
+            report_loss(batch.len() + queue.events.len(), "the server stopped")
+            return
         }
-        // Every attempt sends the same bytes, so the same ids.
-        let request = http.ClientRequest.post("${config.host}/batch/").with_json_body(batch_body(config, batch))
-        let trying = std.time.Timer.start()
-        let pause_ms = FIRST_PAUSE_MS
-        let last_failure = "the server stopped"
-        while true {
-            let left_ms = time_left_ms(queue, mut closing)
-            if left_ms == 0 {
-                // A stopping server has no time to wait for every batch.
-                report_loss(batch.len() + queue.events.len(), last_failure)
-                return
-            }
-            request.timeout.total_ms = left_ms
-            match attempt(request) {
-                .Delivered => break,
-                .Refused { reason } => {
-                    report_loss(batch.len(), reason)
-                    break
-                },
-                .Failed { reason } => {
-                    if trying.elapsed_ms() >= RETRY_LIMIT_MS {
-                        report_loss(batch.len(), reason)
-                        break
-                    }
-                    last_failure = reason
-                },
-            }
-            std.sys.Clock.sleep(std.time.millis(std.num.min(pause_ms, time_left_ms(queue, mut closing)).to_i64()))
-            pause_ms = std.num.min(pause_ms * 2, LONGEST_PAUSE_MS)
-        }
+        if send(queue, config, batch, mut closing) is .Lost { reason } { report_loss(batch.len(), reason) }
         queue.report_dropped()
+    }
+}
+
+/// Waits for an event and takes those queued behind it, up to the limits of a batch. `None` once `queue` is closed
+/// and empty.
+priv fn next_batch(queue: EventQueue) -> Option<Vec<QueuedEvent>> {
+    let .Ok(first) = (try queue.events.recv()) else { return .None }
+    let size = first.event.properties.len()
+    let batch: Vec<QueuedEvent> = [first]
+    while batch.len() < BATCH_LIMIT && size < BATCH_BYTES {
+        match move queue.events.try_recv() {
+            .Ok(next) => {
+                size += next.event.properties.len()
+                batch.push(move next)
+            },
+            .Err(_) => break,
+        }
+    }
+    .Some(batch)
+}
+
+/// Sends `batch` until PostHog takes or refuses it, or [[RETRY_LIMIT_MS]] is over. A stopping server doesn't send
+/// it again, so that one bad batch can't use up the time of the others.
+priv fn send(queue: EventQueue, config: PostHogConfig, batch: Vec<QueuedEvent>, mut closing: Option<std.time.Timer>) -> Outcome
+    needs { http.Client, std.sys.Clock, std.sys.Random }
+{
+    // Every attempt sends the same bytes, so the same ids.
+    let request = http.ClientRequest.post("${config.host}/batch/").with_json_body(batch_body(config, batch))
+    loop (pause_ms = FIRST_PAUSE_MS, failing: Option<std.time.Timer> = .None) {
+        request.timeout.total_ms = time_left_ms(queue, mut closing)
+        let reason = match attempt(request) {
+            .Delivered => return .Delivered,
+            .Refused { reason } => return .Lost { reason },
+            .Failed { reason } => reason,
+        }
+        let since_failure = failing ?? std.time.Timer.start()
+        if queue.events.is_closed() || since_failure.elapsed_ms() >= RETRY_LIMIT_MS { return .Lost { reason } }
+        std.sys.Clock.sleep(std.time.millis(pause_ms.to_i64()))
+        continue(std.num.min(pause_ms * 2, LONGEST_PAUSE_MS), .Some(since_failure))
     }
 }
 
@@ -204,7 +215,22 @@ priv fn attempt(request: http.ClientRequest) -> Attempt needs { http.Client } {
             let reason = "HTTP ${response.status}"
             if http.is_retryable_status(response.status) { .Failed { reason } } else { .Refused { reason } }
         },
-        .Err(error) => .Failed { reason: error.describe() },
+        .Err(error) => {
+            let reason = error.describe()
+            if may_pass(error) { .Failed { reason } } else { .Refused { reason } }
+        },
+    }
+}
+
+/// Whether the network or PostHog may be at fault for a while, rather than the address or the certificate.
+/// [[http.ClientError.is_retryable]] says no for every POST that may have arrived, but the ids make those safe.
+priv fn may_pass(error: http.ClientError) -> bool {
+    let .Request { kind, .. } = error else { return false }
+    match kind {
+        .Connect { .. } | .Dns { .. } | .Timeout { .. } | .Transport { .. } | .BodyRead { .. } => true,
+        // A connection cut inside TLS.
+        .Tls { kind: .Closed | .Handshake, .. } => true,
+        _ => false,
     }
 }
 
@@ -220,7 +246,8 @@ priv fn report_loss(events: u64, reason: str) needs { std.sys.Stdio } {
 
 priv fn batch_body(config: PostHogConfig, batch: Vec<QueuedEvent>) -> str needs { std.sys.Clock, std.sys.Random } {
     // PostHog keeps one of the events that share an id, a name, a person and a day, so a batch that arrives
-    // twice counts once. Counting up from one random id costs one system call for the whole batch.
+    // twice counts once. Counting up from one random id costs one system call for the whole batch. Without
+    // random bytes the events go out without ids: PostHog then gives them its own.
     let id: Option<std.Uuid> = (try std.Uuid.v7()).ok()
     let w = std.json.Writer.new()
     w.object { mut body =>
