@@ -11,6 +11,7 @@ You need [Blood](https://github.com/anomalyco/blood#install) and Clang 16 or new
 
 ```bash
 bun install
+blood pkg fetch
 bun run dev
 ```
 

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Installs the Blood release that package.blood names into $1, for Linux.
+# Installs the Blood release that package.blood names into $1, for Linux, and downloads the
+# packages of package.lock.
 #
 # A new version needs its own checksums below, from the SHA256SUMS.txt of the release.
 
 set -euo pipefail
 
 directory="$1"
-version="$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' "$(dirname "$0")/../package.blood")"
+project="$(dirname "$0")/.."
+version="$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' "$project/package.blood")"
 
 case "$(uname -m)" in
   x86_64) platform=linux-x86_64 checksum=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 ;;
@@ -21,3 +23,6 @@ echo "$checksum  $archive" | sha256sum --check --quiet
 
 mkdir -p "$directory"
 tar --extract --gzip --no-same-owner --file "$archive" --directory "$directory"
+
+cd "$project"
+"$directory/blood" pkg fetch
