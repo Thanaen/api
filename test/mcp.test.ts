@@ -109,6 +109,24 @@ describe("MCP transport", () => {
     expect(responses.every((response) => !response.headers.has("mcp-session-id"))).toBe(true);
   });
 
+  test("refuses bodies of more than 64 KiB", async () => {
+    const ping = '{"jsonrpc":"2.0","id":1,"method":"ping"}';
+    const post = (body: BodyInit) =>
+      fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body,
+      });
+
+    expect((await post(ping.padEnd(65_536))).status).toBe(200);
+    expect((await post(ping.padEnd(65_537))).status).toBe(413);
+    // Without a declared length, the server has to count.
+    expect((await post(new Blob([ping.padEnd(65_537)]).stream())).status).toBe(413);
+  });
+
   test.each(["GET", "DELETE"])("rejects session-oriented %s requests", async (method) => {
     const response = await fetch(endpoint, { method });
 

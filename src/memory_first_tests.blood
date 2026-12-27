@@ -19,11 +19,11 @@ priv fn tool_calls(names: Vec<str>) -> http.TestReq {
 }
 
 test "memory answers what it has, and never asks the sites for the rest" {
-    let events = QueuedEvent.queue()
-    defer events.release()
+    let queue = EventQueue.new()
+    defer queue.release()
     provide {
         std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
-        Telemetry.Queued(events), Paniers.Live, Cinema.Live, Exchange.MemoryOnly
+        Telemetry.Queued(queue), Refreshes.None, Paniers.Live, Cinema.Live, Exchange.MemoryOnly
     } {
         upstream_works()?
         let server = http.TestServer.new()?
@@ -34,7 +34,7 @@ test "memory answers what it has, and never asks the sites for the rest" {
             assert server.call(request).status == 599
         }
         assert http.ClientStubCtrl.request_count() == 0
-        assert events.try_recv() is .Err(_)
+        assert queue.events.try_recv() is .Err(_)
 
         let _ = Cinema.list()?
         let _ = Paniers.list()?
@@ -55,25 +55,55 @@ test "memory answers what it has, and never asks the sites for the rest" {
     }
 }
 
-test "a request that goes on to a worker leaves no events behind" {
-    let events = QueuedEvent.queue()
-    defer events.release()
+test "memory answers with expired data and asks for a refresh, but not for what that data lacks" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
     provide {
         std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
-        Telemetry.Queued(events), Paniers.Live, Cinema.Live, Exchange.MemoryOnly
+        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.MemoryOnly
+    } {
+        upstream_works()?
+        let server = http.TestServer.new()?
+        let _ = Paniers.find(3)?
+        std.sys.Clock.Test.advance(std.time.nanos(BASKETS_NS))
+        for path in ["/paniersdeladour/paniers", "/paniersdeladour/paniers/3"] {
+            let expired = server.get(path)
+            assert expired.status == 200 && expired.header("cache-control") == .Some(EXPIRED)
+        }
+        assert paniers.waiting.len() == 2
+        // It may be new.
+        assert server.get("/paniersdeladour/paniers/999").status == 599
+
+        cinema_shows("1")
+        let _ = Cinema.list()?
+        std.sys.Clock.Test.advance(std.time.nanos(PROGRAMME_NS - BASKETS_NS))
+        assert server.get("/moncine/movies").header("cache-control") == .Some(EXPIRED)
+        assert movies.waiting.len() == 1
+        assert server.get("/moncine/movies/0").status == 599
+    }
+}
+
+test "a request that goes on to a worker leaves no events behind" {
+    let queue = EventQueue.new()
+    defer queue.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
+        Telemetry.Queued(queue), Refreshes.None, Paniers.Live, Cinema.Live, Exchange.MemoryOnly
     } {
         upstream_works()?
         let server = http.TestServer.new()?
         let _ = Cinema.list()?
-        for _ in 0..2 { assert events.try_recv()?.event.name == "upstream_fetch" }
+        for _ in 0..2 { assert queue.events.try_recv()?.event.name == "upstream_fetch" }
         // The first call has its answer in memory, the second doesn't.
         assert server.call(tool_calls(["list_cinema_movies", "list_paniers"])).status == 599
-        assert events.try_recv() is .Err(_)
+        assert queue.events.try_recv() is .Err(_)
 
         assert server.call(tool_calls(["list_cinema_movies"])).status == 200
-        assert events.try_recv()?.event.name == "mcp_tool_call"
-        assert events.try_recv()?.event.name == "api_request"
-        assert events.try_recv() is .Err(_)
+        assert queue.events.try_recv()?.event.name == "mcp_tool_call"
+        assert queue.events.try_recv()?.event.name == "api_request"
+        assert queue.events.try_recv() is .Err(_)
     }
 }
 
@@ -107,8 +137,8 @@ priv fn mcp_status(body: str, available_workers: u64) -> u16
 test "MCP calls go to a worker unless all of them wait, and batches always do" {
     let ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"
     provide {
-        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.None, Paniers.Live,
-        Cinema.Live
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Refreshes.None, Telemetry.None,
+        Paniers.Live, Cinema.Live
     } {
         assert mcp_status(ping, 1)? == 599
         assert mcp_status(ping, 0)? == 200
@@ -141,8 +171,8 @@ test "a worker isn't available while it looks further than memory" {
     defer seen.release()
     provide {
         std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test,
-        Store.Watching(available, seen), Telemetry.None, Paniers.Live, Cinema.Live, WorkerHandler.Api(available),
-        Exchange.Worker
+        Store.Watching(available, seen), Refreshes.None, Telemetry.None, Paniers.Live, Cinema.Live,
+        WorkerHandler.Api(available), Exchange.Worker
     } {
         upstream_works()?
         let server = http.TestServer.new()?

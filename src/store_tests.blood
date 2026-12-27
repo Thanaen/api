@@ -24,21 +24,25 @@ test "the database returns the newest entry of a key and keeps four" {
                 let now = std.sys.Clock.wall()
                 let later = std.time.parse_rfc3339("2100-01-02T03:04:05.678Z")?
                 let writes = PendingWrite.queue()
-                let (missing, newest, expired, other) = scope {
+                let (missing, newest, expired, both, other) = scope {
                     let writer = fork { perform_writes(db, writes) }
                     let reads = provide { Store.Neon(db, writes) } {
                         let missing = Store.read("key")
                         Store.write("other", "\"alone\"", later)
                         for version in 0..5 { Store.write("key", "{\"version\":$version}", later) }
                         Store.write("expired", "1", now)
-                        (missing, Store.read("key"), Store.read("expired"), Store.read("other"))
+                        // Older than the one that expires at once, but not expired.
+                        Store.write("both", "\"kept\"", later)
+                        Store.write("both", "\"expired\"", now)
+                        (missing, Store.read("key"), Store.read("expired"), Store.read("both"), Store.read("other"))
                     }
                     writes.close()
                     writer.join_ok()
                     reads
                 }
                 writes.close_drain({ move pending => PendingWrite.release(move pending) })
-                assert missing is .None && expired is .None && other is .Some(_)
+                assert missing is .None && expired is .Some(_) && other is .Some(_)
+                assert both is .Some(kept) && kept.json == "\"kept\""
                 let .Some(entry) = newest else { assert false; return }
                 assert std.json.Value.parse(entry.json)? == std.json.Value.parse("{\"version\":4}")?
                 assert entry.expires_at == later

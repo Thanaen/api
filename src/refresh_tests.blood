@@ -1,0 +1,218 @@
+namespace api
+
+/// Test clocks start at midnight on a Thursday. From then until just after the first programme expires, and the
+/// first and the second baskets.
+priv const PROGRAMME_NS: u64 = 532_801_000_000_000
+priv const BASKETS_NS: u64 = 176_401_000_000_000
+priv const NEXT_BASKETS_NS: u64 = 781_201_000_000_000
+
+priv const EXPIRED: str = "public, max-age=0, s-maxage=5"
+
+/// Refreshes what `queue` holds now, and answers how much that was.
+priv fn refresh_queued(queue: RefreshQueue) -> u64 needs { Paniers, Cinema, Telemetry, std.sys.Clock } {
+    let refreshed: u64 = 0
+    while queue.waiting.try_recv().ok() is .Some(source) {
+        queue.refresh(source)
+        refreshed += 1
+    }
+    refreshed
+}
+
+/// The cinema shows one movie, which has this id.
+priv fn cinema_shows(id: str) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_get(
+        "/api/gatsby-source-boxofficeapi/schedule", 200, "{\"P9022\":{\"schedule\":{\"$id\":{}}}}",
+    )
+    http.ClientStubCtrl.on_get("/api/gatsby-source-boxofficeapi/movies", 200, "[{\"id\":\"$id\"}]")
+}
+
+test "an expired entry is answered at once and fetched again once" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.None,
+        Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+    } {
+        let server = http.TestServer.new()?
+        cinema_shows("1")
+        let old = server.get("/moncine/movies").body_text()?
+        assert std.text.contains(old, "\"lastUpdated\":\"1970-01-01T00:00:00.000Z\"")
+
+        std.sys.Clock.Test.advance(std.time.nanos(PROGRAMME_NS))
+        cinema_shows("2")
+        http.ClientStubCtrl.clear_requests()
+        for _ in 0..3 {
+            let expired = server.get("/moncine/movies")
+            assert expired.body_text()? == old
+            assert expired.header("cache-control") == .Some(EXPIRED)
+        }
+        assert http.ClientStubCtrl.requests().is_empty()
+
+        assert refresh_queued(movies) == 1
+        let new = server.get("/moncine/movies")
+        assert std.text.contains(new.body_text()?, "\"id\":\"2\"")
+        assert std.text.contains(new.body_text()?, "\"lastUpdated\":\"1970-01-07T04:00:01.000Z\"")
+        assert (new.header("cache-control") ?? "").starts_with("public, max-age=300, s-maxage=")
+        assert http.ClientStubCtrl.requests().len() == 2
+        assert refresh_queued(movies) == 0
+    }
+}
+
+test "a site that is down is asked once a minute, and its expired entry goes after an hour" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None, Telemetry.None,
+        Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+    } {
+        let server = http.TestServer.new()?
+        cinema_shows("1")
+        assert server.get("/moncine/movies").status == 200
+        std.sys.Clock.Test.advance(std.time.nanos(PROGRAMME_NS))
+        http.ClientStubCtrl.clear_routes()
+        for _ in 0..59 {
+            assert server.get("/moncine/movies").status == 200
+            assert refresh_queued(movies) == 1
+            assert server.get("/moncine/movies").status == 200
+            assert refresh_queued(movies) == 0
+            std.sys.Clock.Test.advance(std.time.nanos(PAUSE_NS))
+        }
+        std.sys.Clock.Test.advance(std.time.nanos(PAUSE_NS))
+        assert server.get("/moncine/movies").status == 502
+
+        cinema_shows("2")
+        std.sys.Clock.Test.advance(std.time.nanos(PAUSE_NS))
+        assert std.text.contains(server.get("/moncine/movies").body_text()?, "\"id\":\"2\"")
+    }
+}
+
+test "what an expired list lacks is looked for in the current one" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
+        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+    } {
+        let server = http.TestServer.new()?
+        cinema_shows("1")
+        assert server.get("/moncine/movies/2").status == 404
+        std.sys.Clock.Test.advance(std.time.nanos(PROGRAMME_NS))
+        cinema_shows("2")
+        assert server.get("/moncine/movies/2").status == 200
+
+        upstream_works()?
+        assert server.get("/paniersdeladour/paniers/999").status == 404
+        std.sys.Clock.Test.advance(std.time.nanos(NEXT_BASKETS_NS - PROGRAMME_NS))
+        http.ClientStubCtrl.clear_requests()
+        assert server.get("/paniersdeladour/paniers/999").status == 404
+        assert http.ClientStubCtrl.requests().len() == 1
+    }
+}
+
+test "a basket is refreshed with its listing, on the queue of its site" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
+        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+    } {
+        upstream_works()?
+        let server = http.TestServer.new()?
+        assert server.get("/paniersdeladour/paniers/3").status == 200
+        std.sys.Clock.Test.advance(std.time.nanos(BASKETS_NS))
+        http.ClientStubCtrl.clear_requests()
+        assert server.get("/paniersdeladour/paniers/3").header("cache-control") == .Some(EXPIRED)
+        assert refresh_queued(movies) == 0
+        paniers.close()
+        refresh_expired(paniers)
+        assert http.ClientStubCtrl.requests().len() == 2
+        assert (server.get("/paniersdeladour/paniers/3").header("cache-control") ?? "").starts_with("public")
+    }
+}
+
+test "a basket is only loaded from the current listing" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
+        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+    } {
+        upstream_works()?
+        let server = http.TestServer.new()?
+        assert server.get("/paniersdeladour/paniers").status == 200
+        std.sys.Clock.Test.advance(std.time.nanos(BASKETS_NS))
+
+        // Basket 3 has another address now, and basket 2 is gone although its page is still up.
+        let old = std.sys.Fs.read_text("test/fixtures/listing.html")?
+        let moved = std.text.replace(old, "3-le-panier-duo", "3-le-panier-new")
+        let renamed = std.text.replace(moved, "/2-le-panier-famille", "/77-le-panier-famille")
+        let listing = std.text.replace(renamed, "data-id-product=\"2\"", "data-id-product=\"77\"")
+        let page = std.sys.Fs.read_text("test/fixtures/detail.html")?
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get(LISTING_PATH, 200, listing)
+        http.ClientStubCtrl.on_get("/les-paniers-de-saison/3-le-panier-new.html", 200, page)
+        http.ClientStubCtrl.on_get("/les-paniers-de-saison/2-le-panier-famille.html", 200, page)
+        assert server.get("/paniersdeladour/paniers/3").status == 200
+        assert server.get("/paniersdeladour/paniers/2").status == 404
+    }
+}
+
+test "a basket is not announced as current on the word of an expired listing" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
+        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+    } {
+        // A basket without a price makes the listing incomplete, so it expires days before the basket below.
+        let full = std.sys.Fs.read_text("test/fixtures/listing.html")?
+        let page = std.sys.Fs.read_text("test/fixtures/detail.html")?
+        http.ClientStubCtrl.on_get(LISTING_PATH, 200, std.text.replace(full, "30,00 €", "sur demande"))
+        http.ClientStubCtrl.on_get("/les-paniers-de-saison/3-le-panier-duo.html", 200, page)
+        let server = http.TestServer.new()?
+        assert server.get("/paniersdeladour/paniers/3").header("cache-control") != .Some(EXPIRED)
+        std.sys.Clock.Test.advance(std.time.nanos(301_000_000_000))
+        assert server.get("/paniersdeladour/paniers/3").header("cache-control") == .Some(EXPIRED)
+    }
+}
+
+test "a site that is down is asked for its listing once, not for each basket" {
+    let movies = RefreshQueue.new()
+    defer movies.release()
+    let paniers = RefreshQueue.new()
+    defer paniers.release()
+    provide {
+        std.sys.SystemFs, http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, Store.None,
+        Telemetry.None, Refreshes.Queued(movies, paniers), Paniers.Live, Cinema.Live, Exchange.Api
+    } {
+        upstream_works()?
+        http.ClientStubCtrl.on_get(
+            "/les-paniers-de-saison/2-le-panier-famille.html", 200, std.sys.Fs.read_text("test/fixtures/detail.html")?,
+        )
+        let server = http.TestServer.new()?
+        for id in 2..4 { assert server.get("/paniersdeladour/paniers/$id").status == 200 }
+        std.sys.Clock.Test.advance(std.time.nanos(BASKETS_NS))
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        for id in 2..4 { assert server.get("/paniersdeladour/paniers/$id").status == 200 }
+        while paniers.waiting.try_recv().ok() is .Some(source) {
+            paniers.refresh(source)
+            // As long as a site that hangs takes.
+            std.sys.Clock.Test.advance(std.time.nanos(10_000_000_000))
+        }
+        assert http.ClientStubCtrl.requests().len() == 1
+    }
+}

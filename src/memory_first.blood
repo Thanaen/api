@@ -5,12 +5,12 @@
 namespace api
 
 /// A longer body takes too long to read on the thread that every request shares.
-priv const MAX_BODY: u64 = 4_096
+priv const MAX_SMALL_BODY: u64 = 4_096
 
 /// Whether `req` asks for little work. A batch of MCP calls can ask for a hundred lists.
 priv fn is_small(req: http.Request) -> bool {
     let body = req.body_bytes()
-    if body.len() > MAX_BODY { return false }
+    if body.len() > MAX_SMALL_BODY { return false }
     for byte in body {
         if byte != ' ' && byte != '\t' && byte != '\r' && byte != '\n' { return byte != '[' }
     }
@@ -25,20 +25,26 @@ priv fn missing(missed: std.sync.Atomic<bool>) -> Unavailable {
 
 /// Fails where the movies would have to be fetched.
 priv layer Cinema.FromMemory(missed: std.sync.Atomic<bool>): Cinema needs { Cinema } {
-    fn list() -> Cached<Vec<api.cinema.Movie>> fails { Unavailable } { Cinema.recall_list() ?? fail missing(missed) }
-    fn recall_list() -> Option<Cached<Vec<api.cinema.Movie>>> { Cinema.recall_list() }
+    fn programme(accept: Accept) -> Cached<Vec<api.cinema.Movie>> fails { Unavailable } {
+        Cinema.recall(accept) ?? fail missing(missed)
+    }
+    fn recall(accept: Accept) -> Option<Cached<Vec<api.cinema.Movie>>> { Cinema.recall(accept) }
 }
 
 /// Fails where the baskets would have to be fetched.
 priv layer Paniers.FromMemory(missed: std.sync.Atomic<bool>): Paniers needs { Paniers } {
-    fn list() -> Cached<Vec<api.paniers.PanierSummary>> fails { Unavailable } {
-        Paniers.recall_list() ?? fail missing(missed)
+    fn listing(accept: Accept) -> Cached<Vec<api.paniers.PanierSummary>> fails { Unavailable } {
+        Paniers.recall_listing(accept) ?? fail missing(missed)
     }
-    fn find(id: u64) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable } {
-        Paniers.recall(id) ?? fail missing(missed)
+    fn detail(id: u64, accept: Accept) -> Option<Cached<api.paniers.PanierDetail>> fails { Unavailable } {
+        Paniers.recall_detail(id, accept) ?? fail missing(missed)
     }
-    fn recall_list() -> Option<Cached<Vec<api.paniers.PanierSummary>>> { Paniers.recall_list() }
-    fn recall(id: u64) -> Option<Option<Cached<api.paniers.PanierDetail>>> { Paniers.recall(id) }
+    fn recall_listing(accept: Accept) -> Option<Cached<Vec<api.paniers.PanierSummary>>> {
+        Paniers.recall_listing(accept)
+    }
+    fn recall_detail(id: u64, accept: Accept) -> Option<Option<Cached<api.paniers.PanierDetail>>> {
+        Paniers.recall_detail(id, accept)
+    }
 }
 
 /// Keeps events until it is known whether the answer they describe is sent.

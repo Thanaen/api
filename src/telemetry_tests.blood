@@ -5,19 +5,219 @@ priv struct Visit {
     page: str,
 }
 
-test "queued events reach PostHog in one batch, with the time they were captured" {
-    let events = QueuedEvent.queue()
-    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.sys.SystemStdio } {
-        http.ClientStubCtrl.on(.Post, .Url { url: "https://posthog.example/batch/" }, 200, "{}")
+priv const ADDRESS: str = "https://posthog.example/batch/"
+
+priv fn post_hog() -> PostHogConfig {
+    PostHogConfig { api_key: std.Redacted.new("key"), host: "https://posthog.example" }
+}
+
+/// The time, in which PostHog works again after `recovers_after_ms` and the server stops after `stops_after_ms`.
+/// Only pauses move it.
+priv layer Outage(queue: EventQueue, recovers_after_ms: u64, stops_after_ms: u64): std.sys.Clock
+    needs { std.sys.Clock, http.ClientStubCtrl }
+{
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.sys.Clock.wall() }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) {
+        std.sys.Clock.sleep(d)
+        let now_ms = std.sys.Clock.now() / 1_000_000
+        if now_ms >= recovers_after_ms {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on(.Post, .Url { url: ADDRESS }, 200, "{}")
+        }
+        if now_ms >= stops_after_ms { queue.close() }
+    }
+}
+
+priv const NEVER: u64 = std.u64.MAX
+
+test "queued events reach PostHog in one batch, with the time they were captured and an id each" {
+    let events = EventQueue.new()
+    defer events.release()
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.SystemStdio
+    } {
+        http.ClientStubCtrl.on(.Post, .Url { url: ADDRESS }, 200, "{}")
         provide { Telemetry.Queued(events) } {
             Telemetry.record("visit", Visit { page: "home" }, "someone")
             Telemetry.record_exception("Broken", "no luck", ExceptionContext { tool: "list" })
         }
         events.close()
-        deliver_events(events, PostHogConfig { api_key: std.Redacted.new("key"), host: "https://posthog.example" })
+        deliver_events(events, post_hog())
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 1
-        assert sent[0].body == http.ClientBody.Json { data: r##"{"api_key":"key","batch":[{"event":"visit","distinct_id":"someone","timestamp":"1970-01-01T00:00:00.000Z","properties":{"$geoip_disable":true,"page":"home"}},{"event":"$exception","distinct_id":"anonymous","timestamp":"1970-01-01T00:00:00.000Z","properties":{"$geoip_disable":true,"$exception_list":[{"type":"Broken","value":"no luck"}],"$exception_level":"error","tool":"list"}}]}"## }
+        assert sent[0].body == http.ClientBody.Json { data: r##"{"api_key":"key","batch":[{"uuid":"00000000-0000-7220-a839-7b1dcdaf6e78","event":"visit","distinct_id":"someone","timestamp":"1970-01-01T00:00:00.000Z","properties":{"$geoip_disable":true,"page":"home"}},{"uuid":"00000000-0000-7220-a839-7b1dcdaf6e79","event":"$exception","distinct_id":"anonymous","timestamp":"1970-01-01T00:00:00.000Z","properties":{"$geoip_disable":true,"$exception_list":[{"type":"Broken","value":"no luck"}],"$exception_level":"error","tool":"list"}}]}"## }
     }
-    events.release()
+}
+
+test "a batch that PostHog may accept later is sent again as it was" {
+    let failures: Vec<http.StubReply> = [
+        .Ok { status: 408 },
+        .Ok { status: 429 },
+        .Ok { status: 503 },
+        .Err { kind: .Connect { detail: "refused" } },
+        .Err { kind: .Timeout { phase: .Total } },
+        .Err { kind: .Tls { kind: .Closed, detail: "cut" } },
+        // PostHog may have stored the events before the connection was cut.
+        .BodyErr { kind: .BodyRead { detail: "cut" } },
+    ]
+    for failure in failures {
+        let events = EventQueue.new()
+        defer events.release()
+        provide {
+            http.Client.Stub(http.ClientStubConfig { default_reply: .Some(failure.clone()) }), std.sys.Clock.Test,
+            std.sys.Stdio.Capture, std.sys.Random.Live
+        } {
+            provide { Telemetry.Queued(events) } { Telemetry.record("visit", Visit { page: "home" }) }
+            provide { Outage(events, 3_000, 3_000) } { deliver_events(events, post_hog()) }
+            let sent = http.ClientStubCtrl.requests()
+            // The pauses last 250, 500, 1,000 and 2,000 ms.
+            assert sent.len() == 5
+            for request in sent { assert request.body == sent[0].body }
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+        }
+    }
+}
+
+test "a batch that can't go through is given up at once" {
+    let cases: Vec<(http.StubReply, str)> = [
+        (.Ok { status: 401 }, "HTTP 401"),
+        (.Err { kind: .InvalidUrl { detail: "no scheme" } }, "POST $ADDRESS: invalid url: no scheme"),
+        (.Err { kind: .Tls { kind: .UnknownCa, detail: "test" } }, "POST $ADDRESS: tls unknown CA: test"),
+    ]
+    for (reply, reason) in cases {
+        let events = EventQueue.new()
+        defer events.release()
+        provide {
+            http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply.clone()) }), std.sys.Clock.Test,
+            std.sys.Random.Live
+        } {
+            provide { Telemetry.Queued(events) } { Telemetry.record("visit", Visit { page: "home" }) }
+            let .Some(batch) = next_batch(events) else { assert false; return }
+            let closing: Option<std.time.Timer> = .None
+            // A wrong retry would end this outage.
+            let outcome = provide { Outage(events, 0, 0) } { send(events, post_hog(), batch, mut closing) }
+            assert outcome is .Lost { reason: given } && given == reason
+            assert http.ClientStubCtrl.request_count() == 1
+        }
+    }
+}
+
+test "a batch that keeps failing makes way for the next one after half a minute" {
+    let events = EventQueue.new()
+    defer events.release()
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Live
+    } {
+        http.ClientStubCtrl.on(.Post, .Url { url: ADDRESS }, 503, "")
+        provide { Telemetry.Queued(events) } {
+            for _ in 0..BATCH_LIMIT + 1 { Telemetry.record("visit", Visit { page: "home" }) }
+        }
+        // The first batch is dropped at 31,750 ms, and the second one waits 250 ms.
+        provide { Outage(events, 32_000, 32_000) } { deliver_events(events, post_hog()) }
+        assert std.sys.Stdio.Capture.stderr_text()? == "api: PostHog did not get 2500 events: HTTP 503\n"
+    }
+}
+
+test "a stopping server sends each batch once more" {
+    let events = EventQueue.new()
+    defer events.release()
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Live
+    } {
+        http.ClientStubCtrl.on(.Post, .Url { url: ADDRESS }, 503, "")
+        provide { Telemetry.Queued(events) } {
+            for _ in 0..BATCH_LIMIT + 1 { Telemetry.record("visit", Visit { page: "home" }) }
+        }
+        // It stops during the third pause, which ends at 1,750 ms.
+        provide { Outage(events, NEVER, 1_750) } { deliver_events(events, post_hog()) }
+        assert std.sys.Clock.now() / 1_000_000 == 1_750
+        assert http.ClientStubCtrl.request_count() == 4 + 1
+        assert std.sys.Stdio.Capture.stderr_text()?
+            == "api: PostHog did not get 2500 events: HTTP 503\napi: PostHog did not get 1 events: HTTP 503\n"
+    }
+}
+
+/// A PostHog whose answers never come in time. The process is frozen for `frozen_ms` during each attempt, and the
+/// server stops during the first one that starts after `stops_after_ms`.
+priv layer Late(queue: EventQueue, frozen_ms: u64, stops_after_ms: u64): http.Client needs { http.Client, std.sys.Clock } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if std.sys.Clock.now() / 1_000_000 >= stops_after_ms { queue.close() }
+        std.sys.Clock.sleep(std.time.millis((req.timeout.total_ms + frozen_ms).to_i64()))
+        fail http.ClientError.Request { method: req.method, url: req.url.clone(), kind: .Timeout { phase: .Total } }
+    }
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        http.Client.read_body(mut handle, max_bytes)?
+    }
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } { http.Client.close_body(move handle)? }
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        http.Client.execute_all(reqs, max_in_flight)
+    }
+}
+
+test "a PostHog that answers too late gets few copies of a batch, and a stopping server waits five seconds more" {
+    let timed_out = "POST $ADDRESS: timed out during total"
+    let stopped = "the server stopped"
+    let cases: Vec<(u64, u64, u64, str)> = [
+        // One attempt for each of the first two batches, and no time for the third.
+        (0, 0, 5_000 + 5_000, stopped.clone()),
+        // Six attempts and five pauses for the first batch. The server stops during the only attempt for the second.
+        (0, 31_000, 6 * 5_000 + 5_750 + 5_000 + 5_000, timed_out.clone()),
+        // The first batch gets a second attempt even if the first one outlasts the time for retries.
+        (60_000, 1, 65_000 + 250 + 65_000 + 65_000, stopped),
+    ]
+    for (frozen_ms, stops_after_ms, ends_at_ms, last_reason) in cases {
+        let events = EventQueue.new()
+        defer events.release()
+        provide {
+            http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.sys.Stdio.Capture,
+            std.sys.Random.Live
+        } {
+            provide { Telemetry.Queued(events) } {
+                for _ in 0..2 * BATCH_LIMIT + 1 { Telemetry.record("visit", Visit { page: "home" }) }
+            }
+            provide { Late(events, frozen_ms, stops_after_ms) } { deliver_events(events, post_hog()) }
+            assert std.sys.Clock.now() / 1_000_000 == ends_at_ms
+            assert std.sys.Stdio.Capture.stderr_text()?
+                == "api: PostHog did not get 2500 events: $timed_out\napi: PostHog did not get 2500 events: $timed_out\napi: PostHog did not get 1 events: $last_reason\n"
+        }
+    }
+}
+
+test "a batch holds a bounded number of events and of bytes" {
+    let long = std.text.repeat("x", 1_200_000)
+    let cases: Vec<(str, u64, u64)> = [("home", BATCH_LIMIT + 1, 2), (long, 5, 3)]
+    for (page, count, batches) in cases {
+        let events = EventQueue.new()
+        defer events.release()
+        provide {
+            http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.sys.SystemStdio, std.sys.Random.Live
+        } {
+            http.ClientStubCtrl.on(.Post, .Url { url: ADDRESS }, 200, "{}")
+            provide { Telemetry.Queued(events) } {
+                for _ in 0..count { Telemetry.record("visit", Visit { page: page.clone() }) }
+            }
+            events.close()
+            deliver_events(events, post_hog())
+            assert http.ClientStubCtrl.request_count() == batches
+        }
+    }
+}
+
+test "events that find the queue full are counted" {
+    let events = EventQueue.new()
+    defer events.release()
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Live
+    } {
+        http.ClientStubCtrl.on(.Post, .Url { url: ADDRESS }, 200, "{}")
+        provide { Telemetry.Queued(events) } {
+            for _ in 0..QUEUE_LIMIT + 3 { Telemetry.record("visit", Visit { page: "home" }) }
+        }
+        events.close()
+        deliver_events(events, post_hog())
+        assert http.ClientStubCtrl.request_count() == QUEUE_LIMIT / BATCH_LIMIT
+        assert std.sys.Stdio.Capture.stderr_text()? == "api: PostHog did not get 3 events: too many were waiting\n"
+    }
 }
