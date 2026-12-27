@@ -16,5 +16,7 @@ RUN blood --frozen build -o /server
 FROM gcr.io/distroless/base-debian13
 COPY --from=build /server /server
 ENV PORT=80
+# A request can't give up a DNS lookup. A silent server is asked twice, by default for 5 seconds each time.
+ENV RES_OPTIONS=timeout:1
 EXPOSE 80
 CMD ["/server"]
