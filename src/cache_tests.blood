@@ -253,13 +253,13 @@ test "a load that joins the lookup of a caller with lower demands still returns 
             }) }
             let _ = (try asked.recv()).ok()
             let load = fork { try cache.load("key", { => Result.Ok(for_a_minute("new")) }) }
-            // Long enough for the load to join.
-            let _ = try std.tasks.sleep(std.time.millis(50))
+            // It joins the lookup, so it doesn't ask the store.
+            let asked_again = asked.recv_timeout(50_000_000) is .Ok(_)
             answer.close()
             let _ = lookup.join_ok()
             if load.join_ok() is .Ok(cached) { loaded = cached.content.data.clone() }
         }
-        assert loaded == "new"
+        assert loaded == "new" && !asked_again
     }
 }
 
