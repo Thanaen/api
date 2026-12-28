@@ -13,6 +13,15 @@ describe("app", () => {
     expect(response.headers.get("location")).toBe("https://thanaen.dev");
   });
 
+  test("lets shared caches keep the answers that only a deployment changes", async () => {
+    for (const path of ["/", "/openapi", "/openapi/", "/openapi/json", "/openapi/json/"]) {
+      const response = await request(path);
+      expect(response.headers.get("cache-control")).toBe("public, max-age=300, s-maxage=2592000");
+    }
+    const unknown = await request("/nope");
+    expect(unknown.headers.get("cache-control")).toBeNull();
+  });
+
   test("answers HEAD like GET, without a body", async () => {
     const response = await request("/openapi/json", { method: "HEAD" });
     expect(response.status).toBe(200);
