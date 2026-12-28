@@ -72,7 +72,9 @@ pub fn serve(port: u16, signals: std.sys.SignalWatcher)
             let workers = fork { pool.run() }
             let refreshing_movies = fork { refresh_expired(movies) }
             let refreshing_paniers = fork { refresh_expired(paniers) }
+            let warming = fork { warm_up() }
             let ended: Result<(), Stopped> = try answer_requests(move server, signals, pool, available)
+            warming.cancel()
             movies.close()
             paniers.close()
             refreshing_movies.cancel()
@@ -82,6 +84,14 @@ pub fn serve(port: u16, signals: std.sys.SignalWatcher)
             ended?
         }
     }
+}
+
+/// Puts in memory what the database has and hasn't expired, so that the first requests don't wait for it. Never asks
+/// the sites: what is missing or expired is left to the first request for it, which gets it as new as it can be.
+priv fn warm_up() needs { Store, Paniers, Cinema } {
+    let stored = Store.read_current()
+    Cinema.warm(stored)
+    Paniers.warm(stored)
 }
 
 priv fn answer_requests(

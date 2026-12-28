@@ -5,6 +5,8 @@ pub shareable service Cinema {
     fn programme(accept: Accept) -> Cached<Vec<api.cinema.Movie>> fails { Unavailable };
     /// What `programme` returns, if memory has it.
     fn recall(accept: Accept) -> Option<Cached<Vec<api.cinema.Movie>>>;
+    /// Puts the programme in `stored` in memory.
+    fn warm(stored: Map<str, StoredEntry>);
 }
 
 pub layer Cinema.Live: Cinema needs { http.Client, Store, Refreshes, Telemetry, std.sys.Clock, std.tasks.Tasks } {
@@ -22,6 +24,8 @@ pub layer Cinema.Live: Cinema needs { http.Client, Store, Refreshes, Telemetry, 
         if programme.has_expired() { Refreshes.request(.Movies) }
         .Some(programme)
     }
+
+    fn warm(stored: Map<str, StoredEntry>) { programmes.warm("cinema:list", stored) }
 }
 
 // A layer's cleanup step can't call a generic function.

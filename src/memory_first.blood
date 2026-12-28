@@ -29,6 +29,7 @@ priv layer Cinema.FromMemory(missed: std.sync.Atomic<bool>): Cinema needs { Cine
         Cinema.recall(accept) ?? fail missing(missed)
     }
     fn recall(accept: Accept) -> Option<Cached<Vec<api.cinema.Movie>>> { Cinema.recall(accept) }
+    fn warm(stored: Map<str, StoredEntry>) { Cinema.warm(stored) }
 }
 
 /// Fails where the baskets would have to be fetched.
@@ -45,6 +46,7 @@ priv layer Paniers.FromMemory(missed: std.sync.Atomic<bool>): Paniers needs { Pa
     fn recall_detail(id: u64, accept: Accept) -> Option<Option<Cached<api.paniers.PanierDetail>>> {
         Paniers.recall_detail(id, accept)
     }
+    fn warm(stored: Map<str, StoredEntry>) { Paniers.warm(stored) }
 }
 
 /// Keeps events until it is known whether the answer they describe is sent.

@@ -149,6 +149,15 @@ pub fn Cache.in_memory<T: std.Clone + std.Storable + std.Portable>(c: Cache<T>, 
     if accept.takes(cached) { .Some(cached) } else { .None }
 }
 
+/// Puts the entry of `key` in `stored` in memory. One that a request put there meanwhile stays: it may be newer
+/// and have the same expiry.
+pub fn Cache.warm<T: std.Json + std.Clone + std.Storable + std.Portable>(c: Cache<T>, key: str, stored: Map<str, StoredEntry>) {
+    let cached = cached_entry<T>(stored.get_cloned(key) ?? return) ?? return
+    c.entries.with_mutex { mut entries =>
+        if !entries.contains(key) { let _ = entries.put(key.clone(), cached) }
+    }
+}
+
 priv fn Accept.takes<T>(accept: Accept, cached: Cached<T>) -> bool needs { std.sys.Clock } {
     !cached.has_expired() || accept is .Expired && cached.stale_until.ns >= std.sys.Clock.wall().ns
 }
@@ -212,7 +221,10 @@ priv fn Cache.failed<T>(c: Cache<T>, key: str, cause: Unavailable) -> Unavailabl
 priv fn Cache.keep_new<T: std.Json + std.Clone + std.Storable + std.Portable>(c: Cache<T>, key: str, cached: Cached<T>)
     needs { Store }
 {
-    c.keep(key, cached)
+    // Also in place of one that expires later: a warm-up can end during the load, with the entry from before it.
+    c.entries.with_mutex { mut entries =>
+        let _ = entries.put(key.clone(), cached.clone())
+    }
     Store.write(key, std.json.encode(cached.content.data), cached.expires_at)
 }
 
@@ -265,9 +277,12 @@ priv fn fresh_entry<T>(move fresh: Fresh<T>) -> Cached<T> needs { std.sys.Clock 
     }
 }
 
-/// The stored entry of `key`. One that this version can't read counts as missing.
 priv fn stored_entry<T: std.Json>(key: str) -> Option<Cached<T>> needs { Store } {
-    let .Some(stored) = Store.read(key) else { return .None }
+    cached_entry<T>(Store.read(key) ?? return .None)
+}
+
+/// What `stored` holds. An entry that this version can't read counts as missing.
+priv fn cached_entry<T: std.Json>(stored: StoredEntry) -> Option<Cached<T>> {
     match (try std.json.decode<T>(stored.json)) {
         .Ok(data) => .Some(Cached {
             content: Timestamped { data: move data, last_updated: api.calendar.iso_millis(stored.created_at) },

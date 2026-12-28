@@ -25,7 +25,7 @@ test "the database returns the newest entry of a key and keeps four" {
                 let later = std.time.parse_rfc3339("2100-01-02T03:04:05.678Z")?
                 let writes = PendingWrite.queue()
                 defer writes.release()
-                let (missing, newest, expired, both, other) = provide { Store.Neon(db, writes) } {
+                let (missing, newest, expired, both, other, current) = provide { Store.Neon(db, writes) } {
                     let missing = Store.read("key")
                     Store.write("other", "\"alone\"", later)
                     for version in 0..5 { Store.write("key", "{\"version\":$version}", later) }
@@ -36,13 +36,17 @@ test "the database returns the newest entry of a key and keeps four" {
                     // Nobody waits for a write, and closing the queue leaves what is in it to be stored.
                     writes.close()
                     perform_writes(db, writes)
-                    (missing, Store.read("key"), Store.read("expired"), Store.read("both"), Store.read("other"))
+                    (missing, Store.read("key"), Store.read("expired"), Store.read("both"), Store.read("other"), Store.read_current())
                 }
                 assert missing is .None && expired is .Some(_) && other is .Some(_)
                 assert both is .Some(kept) && kept.json == "\"kept\""
                 let .Some(entry) = newest else { assert false; return }
                 assert std.json.Value.parse(entry.json)? == std.json.Value.parse("{\"version\":4}")?
                 assert entry.expires_at == later
+                assert current.len() == 3 && current.contains("other")
+                assert current.get_cloned("key") is .Some(latest)
+                    && (latest.json, latest.created_at, latest.expires_at) == (entry.json, entry.created_at, later)
+                assert current.get_cloned("both") is .Some(unexpired) && unexpired.json == "\"kept\""
                 let kept = db.rows<Count>(api.neon.Query { query: "SELECT count(*)::text AS entries FROM cache WHERE key = 'key'" }, PATIENCE_MS)?
                 assert kept == [Count { entries: "4" }]
             }
@@ -72,6 +76,28 @@ test "a read that is given up counts as slow, not as failed" {
     let given_up = queue.events.try_recv()?.event
     assert given_up.name == "db_cache_slow"
     assert given_up.properties == "{\"operation\":\"read\",\"duration_ms\":0,\"answered\":false}"
+}
+
+test "a warm-up that fails is reported, but not one that a stopping server gives up" {
+    let queue = EventQueue.new()
+    defer queue.release()
+    let writes = PendingWrite.queue()
+    defer writes.release()
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Test, std.tasks.PoolTasks,
+        Telemetry.Queued(queue)
+    } {
+        let db = api.neon.Database.from_url("postgres://user:secret@db.example.com/main", .None)?
+        provide { Store.Neon(db, writes) } {
+            assert Store.read_current().is_empty()
+            assert queue.events.try_recv()?.event.name == "$$exception"
+            scope {
+                std.tasks.scope_token().cancel()
+                assert Store.read_current().is_empty()
+            }
+        }
+    }
+    assert queue.events.len() == 0
 }
 
 test "a slow answer is recorded as one that came" {

@@ -5,6 +5,7 @@ priv const MINUTE_NS: i64 = 60_000_000_000
 /// A store with one entry, whatever the key, that remembers what is written.
 priv layer Store.Holding(entry: Option<StoredEntry>, written: std.sync.Channel<str>): Store {
     fn read(_key: str) -> Option<StoredEntry> { entry.clone() }
+    fn read_current() -> Map<str, StoredEntry> { Map.new() }
     fn write(key: str, json: str, _expires_at: std.time.Timestamp) {
         let _ = written.try_send("$key=$json")
     }
@@ -18,6 +19,7 @@ priv layer Store.Slow(entry: Option<StoredEntry>, delay_ms: i64, written: std.sy
         if (try std.tasks.sleep(std.time.millis(delay_ms))) is .Err(_) { return .None }
         entry.clone()
     }
+    fn read_current() -> Map<str, StoredEntry> { Map.new() }
     fn write(key: str, json: str, _expires_at: std.time.Timestamp) {
         let _ = written.try_send("$key=$json")
     }
@@ -229,6 +231,7 @@ priv layer Store.Waiting(entry: StoredEntry, asked: std.sync.Channel<str>, answe
         let _ = (try answer.recv()).ok()
         .Some(entry.clone())
     }
+    fn read_current() -> Map<str, StoredEntry> { Map.new() }
     fn write(_key: str, _json: str, _expires_at: std.time.Timestamp) {}
 }
 
@@ -311,4 +314,34 @@ priv fn slow_load(cache: Cache<str>, accept: Accept, loads: std.sync.Atomic<u64>
         Result.Ok(for_a_minute("loaded"))
     })
     match cached { .Some(found) => .Some(found.content.data.clone()), .None => .None }
+}
+
+test "a late warm-up doesn't replace what a request got, even with the same expiry" {
+    provide { std.sys.Clock.Test, Store.None } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        let new = cache.load("key", { => Result.Ok(for_a_minute("new")) })?
+        let stored: Map<str, StoredEntry> = Map.new()
+        for key in ["key", "other"] {
+            stored.insert(key.clone(), StoredEntry { json: "\"stored\"", created_at: new.expires_at, expires_at: new.expires_at })
+            cache.warm(key, stored)
+        }
+        assert cache.in_memory("key", .Current) is .Some(kept) && kept.content.data == "new"
+        assert cache.in_memory("other", .Current) is .Some(warmed) && warmed.content.data == "stored"
+    }
+}
+
+test "a warm-up that ends during a load doesn't replace what the load brings, even with a later expiry" {
+    provide { std.sys.Clock.Test, Store.None } {
+        let cache: Cache<str> = Cache.new()
+        defer cache.release()
+        let _ = cache.load("key", {
+            => let old = for_minutes("old", 60)
+            let stored: Map<str, StoredEntry> = Map.new()
+            stored.insert("key", StoredEntry { json: "\"old\"", created_at: std.sys.Clock.wall(), expires_at: old.expires_at })
+            cache.warm("key", stored)
+            Result.Ok(for_a_minute("new"))
+        })?
+        assert cache.in_memory("key", .Current) is .Some(kept) && kept.content.data == "new"
+    }
 }

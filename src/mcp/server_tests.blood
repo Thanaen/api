@@ -60,6 +60,7 @@ priv layer api.Paniers.Gated(gate: std.sync.Channel<u64>): api.Paniers {
     }
     fn recall_listing(_accept: api.Accept) -> Option<api.Cached<Vec<api.paniers.PanierSummary>>> { .None }
     fn recall_detail(_id: u64, _accept: api.Accept) -> Option<Option<api.Cached<api.paniers.PanierDetail>>> { .None }
+    fn warm(_stored: Map<str, api.StoredEntry>) {}
 }
 
 test "no request of a batch waits for those before it, and the answers keep the order of the requests" {
